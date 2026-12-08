@@ -1,0 +1,54 @@
+
+name: Deploy Video Hear to Modal
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - Dockerfile
+      - .github/workflows/deploy-modal.yml
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Modal
+        run: python -m pip install --upgrade modal
+
+      - name: Build and deploy Video Hear
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+        run: |
+          modal image build -t video-hear-platform:latest .
+
+          modal server deploy \
+            --image video-hear-platform:latest \
+            --app-name video-hear-platform \
+            --port 8000 \
+            --volume video-hear-data:/data \
+            --secret video-hear-secrets \
+            --env-var WHISPER_MODEL=small \
+            --env-var WHISPER_DEVICE=cpu \
+            --env-var PORT=8000 \
+            --cpu 1 \
+            --memory 4096 \
+            --target-concurrency none \
+            --max-containers 1 \
+            --unauthenticated \
+            --yes
