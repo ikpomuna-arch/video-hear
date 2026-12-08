@@ -1,0 +1,25 @@
+
+services:
+  - type: web
+    name: video-hear-platform
+    env: docker
+    plan: starter
+    healthCheckPath: /health
+
+    disk:
+      name: video-hear-data
+      mountPath: /data
+      sizeGB: 1
+
+    envVars:
+      - key: WHISPER_MODEL
+        value: small
+
+      - key: WHISPER_DEVICE
+        value: cpu
+
+      - key: SECRET_KEY
+        generateValue: true
+
+      - key: PORT
+        value: "8000"
