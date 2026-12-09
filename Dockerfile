@@ -111,6 +111,8 @@ STRIPE_PRICE_SCALE = os.getenv("STRIPE_PRICE_SCALE", "")
 PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "")
 PAYSTACK_WEBHOOK_SECRET = os.getenv("PAYSTACK_WEBHOOK_SECRET", "")
 PAYSTACK_PUBLIC_KEY = os.getenv("PAYSTACK_PUBLIC_KEY", "")
+# Enable only after Paystack confirms USD currency activation for this merchant.
+PAYSTACK_USD_ENABLED = os.getenv("PAYSTACK_USD_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
 PAYSTACK_PLAN_PRO = os.getenv("PAYSTACK_PLAN_PRO", "")
 PAYSTACK_PLAN_SCALE = os.getenv("PAYSTACK_PLAN_SCALE", "")
 FRONTEND_URL = os.getenv("FRONTEND_URL", "").rstrip("/")
@@ -1753,7 +1755,7 @@ async def billing_providers(request: Request, user=Depends(get_current_user)):
         }
     currency = region["currency"]
     providers = []
-    if PAYSTACK_SECRET_KEY:
+    if PAYSTACK_SECRET_KEY and (currency == "NGN" or PAYSTACK_USD_ENABLED):
         mode = "Live" if "live" in PAYSTACK_SECRET_KEY[:12].lower() else ("Test" if "test" in PAYSTACK_SECRET_KEY[:12].lower() else "Configured")
         providers.append({"id": "paystack", "label": f"Paystack · {currency} · {mode}"})
     if currency == "USD" and STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET:
@@ -1768,8 +1770,15 @@ async def billing_providers(request: Request, user=Depends(get_current_user)):
         "default_provider": "paystack" if any(p["id"] == "paystack" for p in providers) else ("stripe" if providers else None),
         "billing_ready": bool(providers), "country_detected": True,
         "country_code": region["country_code"], "currency": currency, "prices": prices,
-        "message": ("Nigeria detected. Prices are displayed in NGN." if currency == "NGN"
-                    else f"Country {region['country_code']} detected. Prices are displayed in USD."),
+        "message": (
+            "Nigeria detected. Prices are displayed in NGN."
+            if currency == "NGN"
+            else (
+                f"Country {region['country_code']} detected. Prices are displayed in USD."
+                if (PAYSTACK_USD_ENABLED or (STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET))
+                else f"Country {region['country_code']} detected. USD pricing is selected, but USD checkout is awaiting Paystack merchant approval."
+            )
+        ),
     }
 
 
@@ -1808,6 +1817,13 @@ async def billing_checkout(req: CheckoutRequest, request: Request, user=Depends(
             raise HTTPException(503, "Stripe subscriptions require STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in the Modal secret.")
         return create_stripe_checkout(user, req.plan, base_url)
     if req.provider == "paystack":
+        if currency == "USD" and not PAYSTACK_USD_ENABLED:
+            raise HTTPException(
+                503,
+                "USD checkout is not enabled for this Paystack business yet. "
+                "Ask Paystack to activate USD for your merchant account, then enable "
+                "PAYSTACK_USD_ENABLED in the Video Hear Modal secret."
+            )
         return create_paystack_checkout(user, req.plan, base_url, currency, region["country_code"])
     raise HTTPException(400, "Provider must be paystack or stripe.")
 
@@ -2276,10 +2292,11 @@ def public_billing(request: Request):
         "plans": PLANS,
         "providers": {
             "stripe": bool(currency == "USD" and STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET),
-            "paystack": bool(PAYSTACK_SECRET_KEY),
+            "paystack": bool(PAYSTACK_SECRET_KEY and (currency == "NGN" or PAYSTACK_USD_ENABLED)),
         },
         "country_detected": region["detected"], "country_code": region["country_code"],
         "currency": currency,
+        "paystack_usd_enabled": PAYSTACK_USD_ENABLED,
         "payment_activation": "Paid access is granted only by verified provider events or transaction verification.",
     }
 
@@ -2543,7 +2560,7 @@ async function loadBillingProviders(){
     }else{
       const option=document.createElement('option');option.value='';option.textContent='No live payment provider configured';select.appendChild(option);
       select.disabled=true;buttons.forEach(button=>button.disabled=true);
-      $('billingProviderHint').textContent=data.message+' No live payment provider is configured.';
+      $('billingProviderHint').textContent=data.message;
       $('billingProviderHint').className='small error';
     }
   }catch(e){
