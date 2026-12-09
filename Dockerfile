@@ -622,7 +622,7 @@ def job_payload(row):
     d["progress"] = 100.0 if status == "completed" else round(min(99.9, base), 1)
     d["job_id"] = d.get("id")
     d["cancel_requested"] = bool(d.get("cancel_requested") or 0)
-    d["progress_is_estimated" = status not in TERMINAL_STATUSES and status != "queued"
+    d["progress_is_estimated"] = status not in TERMINAL_STATUSES and status != "queued"
     d["poll_after_ms"] = 2500 if status not in TERMINAL_STATUSES else None
     for private_field in ("worker_id", "user_id", "media_path", "password_hash", "reserved_seconds", "max_duration_seconds", "attempts"):
         d.pop(private_field, None)
@@ -1983,7 +1983,7 @@ RUN cat > /app/static/index.html <<'INDEX_HTML_EOF'
 @font-face{font-family:"Video Hear Inter";src:url("/assets/fonts/inter-regular.otf") format("opentype");font-style:normal;font-weight:400;font-display:swap}
 @font-face{font-family:"Video Hear Inter";src:url("/assets/fonts/inter-medium.otf") format("opentype");font-style:normal;font-weight:500;font-display:swap}
 @font-face{font-family:"Video Hear Inter";src:url("/assets/fonts/inter-semibold.otf") format("opentype");font-style:normal;font-weight:600;font-display:swap}
-@font-face{font-family:"Video Hear Inter";src:url("/assets/fonts/inter-bold.otf") format("opentype");font-style:normal;font-weight:700 900;font-display:swap}
+@font-face{font-family:"Video Hear Inter";src:url("/assets/fonts/inter-bold.otf") format("opentype");font-style:normal;font-weight:700;font-display:swap}
 :root{color-scheme:dark;--bg:#050505;--panel:rgba(255,255,255,.055);--line:rgba(255,255,255,.12);--muted:#a1a1aa;--white:#fff}
 *{box-sizing:border-box}html{-webkit-text-size-adjust:100%;text-size-adjust:100%;scroll-behavior:smooth}body{margin:0;overflow-x:hidden;background:radial-gradient(ellipse at 50% -15%,#292929 0,#111 34%,#050505 72%);color:var(--white);font-family:"Video Hear Inter",Inter,sans-serif;font-size:15px;line-height:1.55;min-height:100vh}
 button,input,select,textarea{font:inherit}button{cursor:pointer;min-height:44px}a{color:#fff}
