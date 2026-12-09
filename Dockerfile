@@ -39,7 +39,7 @@ RUN pip install --no-cache-dir \
     "bcrypt>=4.1" \
     "stripe>=8"
 
-RUN mkdir -p /app/static /data/jobs /data/tmp
+RUN mkdir -p /app/static
 
 RUN cat > /app/server.py <<'SERVER_PY_EOF'
 import os
