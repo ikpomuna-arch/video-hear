@@ -138,6 +138,7 @@ PLANS = {
 ACTIVE_STATUSES = ("queued", "downloading", "extracting_audio", "transcribing", "analyzing_sounds")
 TERMINAL_STATUSES = ("completed", "failed", "cancelled")
 MODEL_LOCK = threading.Lock()
+PAYSTACK_PLAN_LOCK = threading.Lock()
 WHISPER_MODEL = None
 
 
@@ -266,6 +267,18 @@ def init_db():
             currency TEXT NOT NULL,
             status TEXT NOT NULL,
             created_at REAL NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS billing_provider_plans (
+            provider TEXT NOT NULL,
+            plan_id TEXT NOT NULL,
+            provider_plan_code TEXT NOT NULL,
+            amount INTEGER NOT NULL,
+            currency TEXT NOT NULL,
+            key_fingerprint TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            PRIMARY KEY(provider, plan_id, amount, currency, key_fingerprint)
         )
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_user_created ON jobs(user_id, created_at DESC)")
@@ -1174,13 +1187,98 @@ def create_stripe_checkout(user, plan_id, base_url):
     return {"provider": "stripe", "checkout_url": session.url, "reference": session.id}
 
 
+def get_paystack_plan_code(plan_id):
+    """Return a verified monthly NGN plan code, creating it once when needed."""
+    if not PAYSTACK_SECRET_KEY:
+        raise HTTPException(503, "Paystack is not configured. Add PAYSTACK_SECRET_KEY to the Modal secret.")
+
+    plan = PLANS[plan_id]
+    expected_amount = int(plan["price_ngn"] * 100)
+    override_name = "PAYSTACK_PLAN_PRO" if plan_id == "pro" else "PAYSTACK_PLAN_SCALE"
+    override_code = os.getenv(override_name, "").strip()
+    headers = {"Authorization": f"Bearer {PAYSTACK_SECRET_KEY}"}
+
+    def fetch_and_validate(code):
+        try:
+            response = requests.get(f"https://api.paystack.co/plan/{code}", headers=headers, timeout=25)
+            payload = response.json()
+        except Exception:
+            raise HTTPException(502, "Paystack could not validate the configured subscription plan.")
+        if response.status_code >= 400 or not payload.get("status"):
+            raise HTTPException(503, f"Paystack plan {code} could not be retrieved. Check the plan code and API key mode.")
+        data = payload.get("data") or {}
+        if (int(data.get("amount") or 0) != expected_amount
+                or str(data.get("currency") or "").upper() != "NGN"
+                or str(data.get("interval") or "").lower() != "monthly"):
+            raise HTTPException(
+                503,
+                f"{override_name} must be a monthly NGN plan for ₦{plan['price_ngn']:,}. "
+                "Correct the plan in Paystack or remove the plan-code override to let Video Hear create it."
+            )
+        return code
+
+    if override_code:
+        return fetch_and_validate(override_code)
+
+    key_fingerprint = hashlib.sha256(PAYSTACK_SECRET_KEY.encode()).hexdigest()[:24]
+    with PAYSTACK_PLAN_LOCK:
+        conn = get_db()
+        saved = conn.execute(
+            """SELECT provider_plan_code FROM billing_provider_plans
+               WHERE provider='paystack' AND plan_id=? AND amount=? AND currency='NGN'
+                 AND key_fingerprint=?""",
+            (plan_id, expected_amount, key_fingerprint),
+        ).fetchone()
+        conn.close()
+        if saved:
+            return saved["provider_plan_code"]
+
+        try:
+            response = requests.post(
+                "https://api.paystack.co/plan",
+                headers={**headers, "Content-Type": "application/json"},
+                json={
+                    "name": f"Video Hear {plan['name']} Monthly",
+                    "description": f"Video Hear {plan['name']} monthly subscription",
+                    "amount": expected_amount,
+                    "currency": "NGN",
+                    "interval": "monthly",
+                    "send_invoices": True,
+                    "send_sms": False,
+                },
+                timeout=25,
+            )
+            payload = response.json()
+        except Exception:
+            raise HTTPException(502, "Paystack could not create the monthly subscription plan.")
+        if response.status_code >= 400 or not payload.get("status"):
+            message = str(payload.get("message") or "provider error")
+            raise HTTPException(502, "Paystack plan creation failed: " + message)
+        data = payload.get("data") or {}
+        code = str(data.get("plan_code") or "").strip()
+        if (not code or int(data.get("amount") or 0) != expected_amount
+                or str(data.get("currency") or "").upper() != "NGN"
+                or str(data.get("interval") or "").lower() != "monthly"):
+            raise HTTPException(502, "Paystack returned a plan that does not match the Video Hear price configuration.")
+
+        conn = get_db()
+        conn.execute(
+            """INSERT OR REPLACE INTO billing_provider_plans
+               (provider,plan_id,provider_plan_code,amount,currency,key_fingerprint,created_at)
+               VALUES ('paystack',?,?,?,?,?,?)""",
+            (plan_id, code, expected_amount, "NGN", key_fingerprint, time.time()),
+        )
+        conn.commit()
+        conn.close()
+        log.info("Created Paystack monthly plan for %s.", plan_id)
+        return code
+
+
 def create_paystack_checkout(user, plan_id, base_url):
     if not PAYSTACK_SECRET_KEY:
         raise HTTPException(503, "Paystack is not configured.")
     plan = PLANS[plan_id]
-    plan_code = PAYSTACK_PLAN_PRO if plan_id == "pro" else PAYSTACK_PLAN_SCALE
-    if not plan_code:
-        raise HTTPException(503, "Set PAYSTACK_PLAN_PRO and PAYSTACK_PLAN_SCALE to your monthly Paystack plan codes before enabling Paystack subscriptions.")
+    plan_code = get_paystack_plan_code(plan_id)
     reference = "vh_" + secrets.token_urlsafe(18)
     amount_kobo = int(plan["price_ngn"] * 100)
     response = requests.post(
@@ -1395,7 +1493,7 @@ def health():
         "model": WHISPER_MODEL_NAME, "plans": list(PLANS.keys()),
         "queue": {"queued": int(queued), "active": int(active)},
         "stripe_configured": bool(STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET),
-        "paystack_configured": bool(PAYSTACK_SECRET_KEY and PAYSTACK_PLAN_PRO and PAYSTACK_PLAN_SCALE),
+        "paystack_configured": bool(PAYSTACK_SECRET_KEY),
         "mcp_endpoint": "/mcp/",
     }
 
@@ -1529,6 +1627,19 @@ async def revoke_key(key_id: str, user=Depends(get_current_user)):
     return {"ok": True}
 
 
+@app.get("/api/billing/providers")
+async def billing_providers(user=Depends(get_current_user)):
+    providers = []
+    if PAYSTACK_SECRET_KEY:
+        mode = "Live" if "live" in PAYSTACK_SECRET_KEY[:12].lower() else ("Test" if "test" in PAYSTACK_SECRET_KEY[:12].lower() else "Configured")
+        providers.append({"id": "paystack", "label": f"Paystack · NGN · {mode}"})
+    if STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET:
+        mode = "Live" if "live" in STRIPE_SECRET_KEY[:12].lower() else ("Test" if "test" in STRIPE_SECRET_KEY[:12].lower() else "Configured")
+        providers.append({"id": "stripe", "label": f"Stripe · USD · {mode}"})
+    default_provider = "paystack" if any(p["id"] == "paystack" for p in providers) else ("stripe" if providers else None)
+    return {"providers": providers, "default_provider": default_provider, "billing_ready": bool(providers)}
+
+
 @app.get("/api/billing/subscription")
 async def billing_subscription(user=Depends(get_current_user)):
     current = get_user_by_id(user["id"])
@@ -1538,7 +1649,7 @@ async def billing_subscription(user=Depends(get_current_user)):
         "subscription_end": current.get("subscription_end"),
         "cancel_at_period_end": bool(current.get("cancel_at_period_end") or 0),
         "stripe_configured": bool(STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET),
-        "paystack_configured": bool(PAYSTACK_SECRET_KEY and PAYSTACK_PLAN_PRO and PAYSTACK_PLAN_SCALE),
+        "paystack_configured": bool(PAYSTACK_SECRET_KEY),
         "usage": usage_snapshot(user["id"]),
     }
 
@@ -1554,8 +1665,8 @@ async def billing_checkout(req: CheckoutRequest, request: Request, user=Depends(
         raise HTTPException(400, "Choose Pro or Scale.")
     base_url = FRONTEND_URL or str(request.base_url).rstrip("/")
     if req.provider == "stripe":
-        if not STRIPE_SECRET_KEY:
-            raise HTTPException(503, "Stripe is not configured. Add STRIPE_SECRET_KEY in Modal.")
+        if not STRIPE_SECRET_KEY or not STRIPE_WEBHOOK_SECRET:
+            raise HTTPException(503, "Stripe subscriptions require STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in the Modal secret.")
         return create_stripe_checkout(user, req.plan, base_url)
     if req.provider == "paystack":
         return create_paystack_checkout(user, req.plan, base_url)
@@ -2167,11 +2278,12 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
 
   <section id="tab-billing" class="glass panel hidden">
     <h2>Plans & billing</h2><p class="muted">Prices are monthly. Paid access is activated only after payment is verified by the provider.</p>
-    <div class="row mobilecol" style="margin:14px 0"><label class="small">Payment provider</label><select id="provider" class="field" style="max-width:220px"><option value="stripe">Stripe · USD</option><option value="paystack">Paystack · NGN</option></select></div>
+    <div class="row mobilecol" style="margin:14px 0"><label class="small" for="provider">Payment provider</label><select id="provider" class="field" style="max-width:260px"><option value="paystack">Paystack · NGN</option><option value="stripe">Stripe · USD</option></select></div>
+    <p id="billingProviderHint" class="small" role="status" aria-live="polite">Checking connected payment providers…</p>
     <div class="grid">
       <article class="plan"><div class="eyebrow">Starter</div><h2>Free</h2><div class="price">$0</div><p class="small">5 jobs / month · 10 min maximum per job · 1 API key</p><p class="small">No payment required.</p></article>
-      <article class="plan"><div class="eyebrow">Most popular</div><h2>Pro</h2><div class="price">$19 <span class="small">/ month</span></div><p class="small">₦25,000 / month · 100 jobs · 60 min max per job · 10 API keys · 3 queued or running job slots</p><button class="btn primary" style="width:100%" onclick="checkout('pro')">Choose Pro</button></article>
-      <article class="plan"><div class="eyebrow">For teams</div><h2>Scale</h2><div class="price">$49 <span class="small">/ month</span></div><p class="small">₦65,000 / month · 500 jobs · 180 min max per job · 25 API keys · 10 queued or running job slots</p><button class="btn primary" style="width:100%" onclick="checkout('scale')">Choose Scale</button></article>
+      <article class="plan"><div class="eyebrow">Most popular</div><h2>Pro</h2><div class="price">$19 <span class="small">/ month</span></div><p class="small">₦25,000 / month · 100 jobs · 60 min max per job · 10 API keys · 3 queued or running job slots</p><button id="proCheckoutButton" data-checkout-plan="pro" class="btn primary" style="width:100%" onclick="checkout('pro')">Choose Pro</button></article>
+      <article class="plan"><div class="eyebrow">For teams</div><h2>Scale</h2><div class="price">$49 <span class="small">/ month</span></div><p class="small">₦65,000 / month · 500 jobs · 180 min max per job · 25 API keys · 10 queued or running job slots</p><button id="scaleCheckoutButton" data-checkout-plan="scale" class="btn primary" style="width:100%" onclick="checkout('scale')">Choose Scale</button></article>
     </div>
     <p id="billingMessage" class="small" style="margin-top:14px"></p>
     <button class="btn" onclick="cancelPlan()">Cancel subscription renewal</button>
@@ -2219,8 +2331,9 @@ function hideAuth(){$('authModal').classList.add('hidden');}
 function toggleAuthMode(){showAuth(authMode==='signup'?'login':'signup');}
 async function submitAuth(){const email=$('authEmail').value.trim(),password=$('authPassword').value,name=$('authName').value.trim();try{const path=authMode==='signup'?'/api/auth/signup':'/api/auth/login';const data=await api(path,{method:'POST',body:JSON.stringify({email,password,name})});token=data.token;localStorage.setItem('vh_token',token);hideAuth();await loadWorkspace();}catch(e){notify('authMessage',e.message,'error');}}
 async function logout(){try{await api('/api/auth/logout',{method:'POST'});}catch(e){}localStorage.removeItem('vh_token');token='';currentUser=null;if(pollTimer)clearInterval(pollTimer);$('dashboard').classList.add('hidden');$('landing').classList.remove('hidden');$('topActions').classList.remove('hidden');}
-async function loadWorkspace(){try{const me=await api('/api/auth/me');currentUser=me.user;$('landing').classList.add('hidden');$('dashboard').classList.remove('hidden');$('topActions').classList.add('hidden');$('userLine').textContent='Signed in as '+currentUser.email;$('accountEmail').value=currentUser.email;$('endpointInfo').textContent=`REST base: ${location.origin}/v1\nMCP endpoint: ${location.origin}/mcp/\nAuthentication: X-API-Key: vh_live_… or Authorization: Bearer vh_live_…\nSubmit: POST /v1/jobs  { "url": "https://…" }\nPoll: GET /v1/jobs/{job_id}\nLong poll: GET /v1/jobs/{job_id}/wait?after_progress=…&timeout=20\nUsage: GET /v1/usage`;await Promise.all([loadUsage(),loadJobs(),loadKeys()]);if(pollTimer)clearInterval(pollTimer);pollTimer=setInterval(()=>{if(token)refreshActiveJobs();},2800);checkPaystackReturn();}catch(e){token='';localStorage.removeItem('vh_token');$('landing').classList.remove('hidden');$('dashboard').classList.add('hidden');$('topActions').classList.remove('hidden');}}
+async function loadWorkspace(){try{const me=await api('/api/auth/me');currentUser=me.user;$('landing').classList.add('hidden');$('dashboard').classList.remove('hidden');$('topActions').classList.add('hidden');$('userLine').textContent='Signed in as '+currentUser.email;$('accountEmail').value=currentUser.email;$('endpointInfo').textContent=`REST base: ${location.origin}/v1\nMCP endpoint: ${location.origin}/mcp/\nAuthentication: X-API-Key: vh_live_… or Authorization: Bearer vh_live_…\nSubmit: POST /v1/jobs  { "url": "https://…" }\nPoll: GET /v1/jobs/{job_id}\nLong poll: GET /v1/jobs/{job_id}/wait?after_progress=…&timeout=20\nUsage: GET /v1/usage`;await Promise.all([loadUsage(),loadJobs(),loadKeys(),loadBillingProviders()]);if(pollTimer)clearInterval(pollTimer);pollTimer=setInterval(()=>{if(token)refreshActiveJobs();},2800);checkPaystackReturn();}catch(e){token='';localStorage.removeItem('vh_token');$('landing').classList.remove('hidden');$('dashboard').classList.add('hidden');$('topActions').classList.remove('hidden');}}
 function switchTab(name){activeTab=name;document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));['transcribe','jobs','account','developer','billing'].forEach(n=>$('tab-'+n).classList.toggle('hidden',n!==name));if(name==='jobs')loadJobs();}
+async function loadBillingProviders(){try{const data=await api('/api/billing/providers'),select=$('provider'),buttons=document.querySelectorAll('[data-checkout-plan]');select.innerHTML='';if(data.providers&&data.providers.length){data.providers.forEach(p=>{const option=document.createElement('option');option.value=p.id;option.textContent=p.label;select.appendChild(option);});select.value=data.default_provider||data.providers[0].id;select.disabled=false;buttons.forEach(button=>button.disabled=false);$('billingProviderHint').textContent='Connected provider detected. Subscription access is activated only after server-side payment verification and provider events.';$('billingProviderHint').className='small success';}else{const option=document.createElement('option');option.value='';option.textContent='No live payment provider configured';select.appendChild(option);select.disabled=true;buttons.forEach(button=>button.disabled=true);$('billingProviderHint').textContent='Billing is not live yet. Add a Paystack live secret key to the video-hear-secrets Modal secret, then redeploy.';$('billingProviderHint').className='small error';}}catch(e){$('billingProviderHint').textContent='Could not check payment provider configuration: '+e.message;$('billingProviderHint').className='small error';}}
 async function loadUsage(){try{const u=await api('/api/billing/usage');$('usageCount').textContent=`${u.used} / ${u.limit}`;$('usageBar').style.width=u.percent+'%';$('usageHint').textContent=`${u.remaining} jobs available · ${u.reserved} queued or processing · ${u.minutes_processed} media minutes processed this month`;$('planName').textContent=u.plan.toUpperCase();$('planLimits').textContent=`${u.max_minutes_per_job} min max per job · ${u.job_slots} queued/running job slots · ${u.api_key_limit} API keys`;}catch(e){notify('submitMessage',e.message,'error');}}
 async function startFromLanding(){const url=$('landingUrl').value.trim();if(!url)return notify('landingMessage','Paste a supported public media URL first.','error');if(!token){showAuth('signup');$('authMessage').textContent='Create an account to submit this job. Your task will continue on the server.';return;}await loadWorkspace();$('videoUrl').value=url;switchTab('transcribe');await submitUrl();}
 async function startUploadFromLanding(){const file=$('landingFile').files[0];if(!file)return notify('landingMessage','Choose a video or audio file first.','error');if(!token){showAuth('signup');$('authMessage').textContent='Create an account to upload and transcribe this file. Your selected file will remain on this page while you sign in.';return;}await loadWorkspace();switchTab('transcribe');await submitUpload(file);}
@@ -2239,7 +2352,7 @@ async function changePassword(){const current=$('currentPassword').value,newValu
 async function loadKeys(){try{const data=await api('/api/keys');$('keysList').innerHTML=(data.keys||[]).map(k=>`<div class="job row"><div class="grow"><b>${esc(k.name)}</b><div class="small">${esc(k.prefix||'')} · ${k.revoked?'Revoked':'Active'}</div></div>${k.revoked?'':`<button class="btn" onclick="revokeKey('${esc(k.id)}')">Revoke</button>`}</div>`).join('')||'<p class="small">No API keys created.</p>';}catch(e){$('keysList').textContent=e.message;}}
 async function createKey(){try{const data=await api('/api/keys',{method:'POST',body:JSON.stringify({name:$('keyName').value.trim()||'Default Key'})});$('newKey').innerHTML=`<div class="code"><b>Copy this key now. It will not be shown again:</b><br>${esc(data.key)}<br><button class="btn" style="margin-top:9px" onclick="navigator.clipboard.writeText('${esc(data.key)}')">Copy key</button></div>`;loadKeys();}catch(e){$('newKey').textContent=e.message;}}
 async function revokeKey(id){if(!confirm('Revoke this API key?'))return;try{await api('/api/keys/'+id,{method:'DELETE'});loadKeys();}catch(e){alert(e.message);}}
-async function checkout(plan){const provider=$('provider').value;notify('billingMessage','Creating secure checkout…');try{const data=await api('/api/billing/checkout',{method:'POST',body:JSON.stringify({plan,provider})});location.href=data.checkout_url;}catch(e){notify('billingMessage',e.message,'error');}}
+async function checkout(plan){const provider=$('provider').value;if(!provider)return notify('billingMessage','No payment provider is connected yet.','error');notify('billingMessage','Creating secure checkout…');try{const data=await api('/api/billing/checkout',{method:'POST',body:JSON.stringify({plan,provider})});location.href=data.checkout_url;}catch(e){notify('billingMessage',e.message,'error');}}
 async function cancelPlan(){if(!confirm('Request cancellation of subscription renewal?'))return;try{const d=await api('/api/billing/cancel',{method:'POST'});notify('billingMessage',d.cancel_at_period_end?'Cancellation scheduled at the end of the billing period.':'Cancellation requested.','success');}catch(e){notify('billingMessage',e.message,'error');}}
 async function checkPaystackReturn(){const params=new URLSearchParams(location.search);try{if(params.get('billing')==='paystack'&&params.get('reference')){const data=await api('/api/billing/verify/paystack/'+encodeURIComponent(params.get('reference')),{method:'POST'});notify('billingMessage',`Payment verified. ${data.plan.toUpperCase()} is active.`,'success');history.replaceState({},'',location.pathname);await loadUsage();}else if(params.get('billing')==='success'&&params.get('session_id')){const data=await api('/api/billing/verify/stripe/'+encodeURIComponent(params.get('session_id')),{method:'POST'});notify('billingMessage',`Payment verified. ${data.plan.toUpperCase()} is active.`,'success');history.replaceState({},'',location.pathname);await loadUsage();}}catch(e){notify('billingMessage',e.message,'error');}}
 if(token)loadWorkspace();
