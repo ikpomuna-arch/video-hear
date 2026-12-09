@@ -59,6 +59,7 @@ import sqlite3
 import asyncio
 import logging
 import socket
+import ipaddress
 import threading
 import subprocess
 from pathlib import Path
@@ -140,6 +141,9 @@ ACTIVE_STATUSES = ("queued", "downloading", "extracting_audio", "transcribing", 
 TERMINAL_STATUSES = ("completed", "failed", "cancelled")
 MODEL_LOCK = threading.Lock()
 PAYSTACK_PLAN_LOCK = threading.Lock()
+GEO_CACHE = {}
+GEO_CACHE_LOCK = threading.Lock()
+GEO_CACHE_TTL = 3600
 WHISPER_MODEL = None
 
 
@@ -231,6 +235,11 @@ def init_db():
         "paystack_email_token": "TEXT",
         "cancel_at_period_end": "INTEGER DEFAULT 0",
         "password_changed_at": "REAL",
+        "billing_currency": "TEXT DEFAULT 'NGN'",
+        "billing_country_code": "TEXT DEFAULT 'NG'",
+    })
+    ensure_columns(conn, "billing_checkouts", {
+        "country_code": "TEXT",
     })
     ensure_columns(conn, "jobs", {
         "source_type": "TEXT DEFAULT 'url'",
@@ -1081,10 +1090,13 @@ def record_payment(user_id, provider, plan, amount, currency, status, reference)
 
 def activate_plan(user_id, plan, provider, reference, customer_id=None, subscription_id=None,
                   paystack_subscription_code=None, paystack_email_token=None, period_end=None,
-                  amount=None, currency=None):
+                  amount=None, currency=None, billing_country_code=None):
     if plan not in ("pro", "scale"):
         return
     end = float(period_end or (time.time() + 32 * 86400))
+    normalized_currency = str(currency or ("NGN" if provider == "paystack" else "USD")).upper()
+    country_code = (str(billing_country_code or "").upper() or
+                    ("NG" if normalized_currency == "NGN" else None))
     conn = get_db()
     existing = conn.execute(
         "SELECT id FROM payments WHERE provider=? AND reference=? AND status='success'",
@@ -1094,24 +1106,30 @@ def activate_plan(user_id, plan, provider, reference, customer_id=None, subscrip
         conn.execute("""
             UPDATE users SET plan=?,pending_plan=NULL,subscription_status='active',
                 subscription_end=?,stripe_customer_id=COALESCE(?,stripe_customer_id),
-                stripe_subscription_id=COALESCE(?,stripe_subscription_id),cancel_at_period_end=0
+                stripe_subscription_id=COALESCE(?,stripe_subscription_id),
+                billing_currency=?,billing_country_code=COALESCE(?,billing_country_code),
+                cancel_at_period_end=0
             WHERE id=?
-        """, (plan, end, customer_id, subscription_id, user_id))
+        """, (plan, end, customer_id, subscription_id, normalized_currency, country_code, user_id))
     else:
         conn.execute("""
             UPDATE users SET plan=?,pending_plan=NULL,subscription_status='active',
                 subscription_end=?,paystack_subscription_code=COALESCE(?,paystack_subscription_code),
-                paystack_email_token=COALESCE(?,paystack_email_token),cancel_at_period_end=0
+                paystack_email_token=COALESCE(?,paystack_email_token),
+                billing_currency=?,billing_country_code=COALESCE(?,billing_country_code),
+                cancel_at_period_end=0
             WHERE id=?
-        """, (plan, end, paystack_subscription_code, paystack_email_token, user_id))
+        """, (plan, end, paystack_subscription_code, paystack_email_token,
+              normalized_currency, country_code, user_id))
     if not existing:
         conn.execute("""
             INSERT INTO payments (id,user_id,provider,plan,amount,currency,status,reference,created_at)
             VALUES (?,?,?,?,?,?,?,?,?)
         """, (str(uuid.uuid4()), user_id, provider, plan,
-              int(amount if amount is not None else (PLANS[plan]["price_usd"] * 100)),
-              currency or ("NGN" if provider == "paystack" else "USD"),
-              "success", reference, time.time()))
+              int(amount if amount is not None else
+                  (PLANS[plan]["price_ngn"] * 100 if normalized_currency == "NGN"
+                   else PLANS[plan]["price_usd"] * 100)),
+              normalized_currency, "success", reference, time.time()))
     conn.execute(
         "UPDATE billing_checkouts SET status='success' WHERE reference=?",
         (reference,),
@@ -1188,15 +1206,82 @@ def create_stripe_checkout(user, plan_id, base_url):
     return {"provider": "stripe", "checkout_url": session.url, "reference": session.id}
 
 
-def get_paystack_plan_code(plan_id):
-    """Return a verified monthly NGN plan code, creating it once when needed."""
+def get_request_client_ip(request):
+    """Get the client IP forwarded by the hosting proxy for country-only lookup."""
+    forwarded = request.headers.get("x-forwarded-for", "")
+    candidates = []
+    for raw in forwarded.split(","):
+        value = raw.strip().strip('"')
+        if value.startswith("[") and "]" in value:
+            value = value[1:value.index("]")]
+        elif value.count(":") == 1 and "." in value:
+            value = value.rsplit(":", 1)[0]
+        try:
+            address = ipaddress.ip_address(value)
+        except ValueError:
+            continue
+        if address.is_global:
+            candidates.append(str(address))
+    # Modal's edge proxy appends the address it observed to the forwarded chain.
+    if candidates:
+        return candidates[-1]
+    if request.client:
+        try:
+            address = ipaddress.ip_address(request.client.host)
+            if address.is_global:
+                return str(address)
+        except ValueError:
+            pass
+    return None
+
+
+def detect_billing_region(request):
+    """Resolve an approximate ISO country from the public client IP; never infer from locale."""
+    client_ip = get_request_client_ip(request)
+    if not client_ip:
+        return {"detected": False, "country_code": None, "currency": None}
+    cache_key = hashlib.sha256(client_ip.encode("utf-8")).hexdigest()
+    now = time.time()
+    with GEO_CACHE_LOCK:
+        cached = GEO_CACHE.get(cache_key)
+        if cached and now - cached[0] < GEO_CACHE_TTL:
+            return dict(cached[1])
+    try:
+        response = requests.get(f"https://api.country.is/{client_ip}", timeout=4)
+        payload = response.json()
+        country_code = str(payload.get("country") or "").upper()
+        if response.status_code >= 400 or not re.fullmatch(r"[A-Z]{2}", country_code) or country_code == "XX":
+            raise ValueError("Country lookup returned no usable country code.")
+        result = {
+            "detected": True,
+            "country_code": country_code,
+            "currency": "NGN" if country_code == "NG" else "USD",
+        }
+    except Exception as exc:
+        log.warning("Billing country lookup failed: %s", exc)
+        result = {"detected": False, "country_code": None, "currency": None}
+    with GEO_CACHE_LOCK:
+        if len(GEO_CACHE) > 2048:
+            GEO_CACHE.clear()
+        GEO_CACHE[cache_key] = (now, result)
+    return dict(result)
+
+
+def get_paystack_plan_code(plan_id, currency):
+    """Return a verified monthly Paystack plan in the requested NGN or USD currency."""
+    currency = str(currency or "").upper()
+    if currency not in ("NGN", "USD"):
+        raise HTTPException(400, "Video Hear supports Paystack billing in NGN or USD.")
     if not PAYSTACK_SECRET_KEY:
         raise HTTPException(503, "Paystack is not configured. Add PAYSTACK_SECRET_KEY to the Modal secret.")
 
     plan = PLANS[plan_id]
-    expected_amount = int(plan["price_ngn"] * 100)
-    override_name = "PAYSTACK_PLAN_PRO" if plan_id == "pro" else "PAYSTACK_PLAN_SCALE"
+    amount_major = int(plan["price_ngn"] if currency == "NGN" else plan["price_usd"])
+    expected_amount = amount_major * 100
+    override_name = f"PAYSTACK_PLAN_{plan_id.upper()}_{currency}"
     override_code = os.getenv(override_name, "").strip()
+    if currency == "NGN" and not override_code:
+        override_code = os.getenv(f"PAYSTACK_PLAN_{plan_id.upper()}", "").strip()
     headers = {"Authorization": f"Bearer {PAYSTACK_SECRET_KEY}"}
 
     def fetch_and_validate(code):
@@ -1209,11 +1294,12 @@ def get_paystack_plan_code(plan_id):
             raise HTTPException(503, f"Paystack plan {code} could not be retrieved. Check the plan code and API key mode.")
         data = payload.get("data") or {}
         if (int(data.get("amount") or 0) != expected_amount
-                or str(data.get("currency") or "").upper() != "NGN"
+                or str(data.get("currency") or "").upper() != currency
                 or str(data.get("interval") or "").lower() != "monthly"):
+            symbol = "₦" if currency == "NGN" else "$"
             raise HTTPException(
                 503,
-                f"{override_name} must be a monthly NGN plan for ₦{plan['price_ngn']:,}. "
+                f"{override_name} must be a monthly {currency} plan for {symbol}{amount_major:,}. "
                 "Correct the plan in Paystack or remove the plan-code override to let Video Hear create it."
             )
         return code
@@ -1226,9 +1312,9 @@ def get_paystack_plan_code(plan_id):
         conn = get_db()
         saved = conn.execute(
             """SELECT provider_plan_code FROM billing_provider_plans
-               WHERE provider='paystack' AND plan_id=? AND amount=? AND currency='NGN'
+               WHERE provider='paystack' AND plan_id=? AND amount=? AND currency=?
                  AND key_fingerprint=?""",
-            (plan_id, expected_amount, key_fingerprint),
+            (plan_id, expected_amount, currency, key_fingerprint),
         ).fetchone()
         conn.close()
         if saved:
@@ -1239,10 +1325,10 @@ def get_paystack_plan_code(plan_id):
                 "https://api.paystack.co/plan",
                 headers={**headers, "Content-Type": "application/json"},
                 json={
-                    "name": f"Video Hear {plan['name']} Monthly",
+                    "name": f"Video Hear {plan['name']} Monthly ({currency})",
                     "description": f"Video Hear {plan['name']} monthly subscription",
                     "amount": expected_amount,
-                    "currency": "NGN",
+                    "currency": currency,
                     "interval": "monthly",
                     "send_invoices": True,
                     "send_sms": False,
@@ -1258,7 +1344,7 @@ def get_paystack_plan_code(plan_id):
         data = payload.get("data") or {}
         code = str(data.get("plan_code") or "").strip()
         if (not code or int(data.get("amount") or 0) != expected_amount
-                or str(data.get("currency") or "").upper() != "NGN"
+                or str(data.get("currency") or "").upper() != currency
                 or str(data.get("interval") or "").lower() != "monthly"):
             raise HTTPException(502, "Paystack returned a plan that does not match the Video Hear price configuration.")
 
@@ -1267,29 +1353,36 @@ def get_paystack_plan_code(plan_id):
             """INSERT OR REPLACE INTO billing_provider_plans
                (provider,plan_id,provider_plan_code,amount,currency,key_fingerprint,created_at)
                VALUES ('paystack',?,?,?,?,?,?)""",
-            (plan_id, code, expected_amount, "NGN", key_fingerprint, time.time()),
+            (plan_id, code, expected_amount, currency, key_fingerprint, time.time()),
         )
         conn.commit()
         conn.close()
-        log.info("Created Paystack monthly plan for %s.", plan_id)
+        log.info("Created Paystack monthly %s plan for %s.", currency, plan_id)
         return code
 
 
-def create_paystack_checkout(user, plan_id, base_url):
+def create_paystack_checkout(user, plan_id, base_url, currency, country_code):
     if not PAYSTACK_SECRET_KEY:
         raise HTTPException(503, "Paystack is not configured.")
+    currency = str(currency or "").upper()
     plan = PLANS[plan_id]
-    plan_code = get_paystack_plan_code(plan_id)
+    if currency not in ("NGN", "USD"):
+        raise HTTPException(400, "Unsupported Video Hear billing currency.")
+    amount_major = int(plan["price_ngn"] if currency == "NGN" else plan["price_usd"])
+    amount_subunits = amount_major * 100
+    plan_code = get_paystack_plan_code(plan_id, currency)
     reference = "vh_" + secrets.token_urlsafe(18)
-    amount_kobo = int(plan["price_ngn"] * 100)
     response = requests.post(
         "https://api.paystack.co/transaction/initialize",
         headers={"Authorization": f"Bearer {PAYSTACK_SECRET_KEY}", "Content-Type": "application/json"},
         json={
-            "email": user["email"], "amount": amount_kobo, "currency": "NGN",
+            "email": user["email"], "amount": amount_subunits, "currency": currency,
             "reference": reference, "plan": plan_code,
             "callback_url": f"{base_url}/?billing=paystack&reference={reference}",
-            "metadata": {"user_id": user["id"], "plan": plan_id},
+            "metadata": {
+                "user_id": user["id"], "plan": plan_id,
+                "billing_currency": currency, "billing_country": country_code,
+            },
         }, timeout=25,
     )
     payload = response.json()
@@ -1298,13 +1391,17 @@ def create_paystack_checkout(user, plan_id, base_url):
     conn = get_db()
     conn.execute("""
         INSERT INTO billing_checkouts
-        (reference,user_id,provider,plan,amount,currency,status,created_at)
-        VALUES (?,?,?,?,?,?,?,?)
-    """, (reference, user["id"], "paystack", plan_id, amount_kobo, "NGN", "pending", time.time()))
+        (reference,user_id,provider,plan,amount,currency,status,created_at,country_code)
+        VALUES (?,?,?,?,?,?,?,?,?)
+    """, (reference, user["id"], "paystack", plan_id, amount_subunits,
+          currency, "pending", time.time(), country_code))
     conn.execute("UPDATE users SET pending_plan=? WHERE id=?", (plan_id, user["id"]))
     conn.commit()
     conn.close()
-    return {"provider": "paystack", "checkout_url": payload["data"]["authorization_url"], "reference": reference}
+    return {
+        "provider": "paystack", "checkout_url": payload["data"]["authorization_url"],
+        "reference": reference, "currency": currency, "country_code": country_code,
+    }
 
 
 def verify_paystack_reference(reference):
@@ -1349,16 +1446,23 @@ def verify_paystack_reference(reference):
             raise HTTPException(404, "Paystack reference is not linked to a Video Hear subscription.")
         saved_user = dict(saved_user)
         user_id, plan_id = saved_user["id"], user_plan(saved_user)
-        expected_amount, expected_currency = int(PLANS[plan_id]["price_ngn"] * 100), "NGN"
+        expected_currency = str(saved_user.get("billing_currency") or "NGN").upper()
+        if expected_currency not in ("NGN", "USD"):
+            raise HTTPException(400, "The saved subscription billing currency is unsupported.")
+        amount_major = PLANS[plan_id]["price_ngn"] if expected_currency == "NGN" else PLANS[plan_id]["price_usd"]
+        expected_amount = int(amount_major * 100)
     if int(transaction.get("amount") or 0) != expected_amount:
         raise HTTPException(400, "Verified payment amount does not match the subscription price.")
     if str(transaction.get("currency", "")).upper() != expected_currency:
         raise HTTPException(400, "Verified payment currency does not match the subscription price.")
+    billing_country_code = (checkout.get("country_code") if checkout else
+                            (saved_user.get("billing_country_code") if saved_user else None))
     activate_plan(
         user_id, plan_id, "paystack", reference,
         paystack_subscription_code=transaction.get("subscription_code") or authorization.get("subscription_code"),
         paystack_email_token=authorization.get("email_token"),
         amount=transaction.get("amount"), currency=transaction.get("currency"),
+        billing_country_code=billing_country_code,
     )
     return {"verified": True, "plan": plan_id, "customer_email": customer.get("email")}
 
@@ -1490,7 +1594,7 @@ def health():
     ).fetchone()["n"]
     conn.close()
     return {
-        "status": "ok", "ok": True, "version": "3.0.0",
+        "status": "ok", "ok": True, "version": "3.1.0",
         "model": WHISPER_MODEL_NAME, "plans": list(PLANS.keys()),
         "queue": {"queued": int(queued), "active": int(active)},
         "stripe_configured": bool(STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET),
@@ -1500,8 +1604,18 @@ def health():
 
 
 @app.get("/api/plans")
-def plans():
-    return {"plans": PLANS, "currency_options": ["USD", "NGN"], "billing_period": "monthly"}
+def plans(request: Request):
+    region = detect_billing_region(request)
+    currency = region["currency"]
+    prices = None if not currency else {
+        "pro": {"amount": PLANS["pro"]["price_ngn"] if currency == "NGN" else PLANS["pro"]["price_usd"], "currency": currency},
+        "scale": {"amount": PLANS["scale"]["price_ngn"] if currency == "NGN" else PLANS["scale"]["price_usd"], "currency": currency},
+    }
+    return {
+        "plans": PLANS, "currency_options": ["NGN", "USD"], "billing_period": "monthly",
+        "country_detected": region["detected"], "country_code": region["country_code"],
+        "currency": currency, "prices": prices,
+    }
 
 
 @app.post("/api/auth/signup")
@@ -1629,16 +1743,34 @@ async def revoke_key(key_id: str, user=Depends(get_current_user)):
 
 
 @app.get("/api/billing/providers")
-async def billing_providers(user=Depends(get_current_user)):
+async def billing_providers(request: Request, user=Depends(get_current_user)):
+    region = detect_billing_region(request)
+    if not region["detected"]:
+        return {
+            "providers": [], "default_provider": None, "billing_ready": False,
+            "country_detected": False, "country_code": None, "currency": None,
+            "message": "We could not verify your country. Refresh and try again before starting checkout.",
+        }
+    currency = region["currency"]
     providers = []
     if PAYSTACK_SECRET_KEY:
         mode = "Live" if "live" in PAYSTACK_SECRET_KEY[:12].lower() else ("Test" if "test" in PAYSTACK_SECRET_KEY[:12].lower() else "Configured")
-        providers.append({"id": "paystack", "label": f"Paystack · NGN · {mode}"})
-    if STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET:
+        providers.append({"id": "paystack", "label": f"Paystack · {currency} · {mode}"})
+    if currency == "USD" and STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET:
         mode = "Live" if "live" in STRIPE_SECRET_KEY[:12].lower() else ("Test" if "test" in STRIPE_SECRET_KEY[:12].lower() else "Configured")
         providers.append({"id": "stripe", "label": f"Stripe · USD · {mode}"})
-    default_provider = "paystack" if any(p["id"] == "paystack" for p in providers) else ("stripe" if providers else None)
-    return {"providers": providers, "default_provider": default_provider, "billing_ready": bool(providers)}
+    prices = {
+        "pro": {"amount": PLANS["pro"]["price_ngn"] if currency == "NGN" else PLANS["pro"]["price_usd"], "currency": currency},
+        "scale": {"amount": PLANS["scale"]["price_ngn"] if currency == "NGN" else PLANS["scale"]["price_usd"], "currency": currency},
+    }
+    return {
+        "providers": providers,
+        "default_provider": "paystack" if any(p["id"] == "paystack" for p in providers) else ("stripe" if providers else None),
+        "billing_ready": bool(providers), "country_detected": True,
+        "country_code": region["country_code"], "currency": currency, "prices": prices,
+        "message": ("Nigeria detected. Prices are displayed in NGN." if currency == "NGN"
+                    else f"Country {region['country_code']} detected. Prices are displayed in USD."),
+    }
 
 
 @app.get("/api/billing/subscription")
@@ -1664,14 +1796,20 @@ async def billing_usage(user=Depends(get_current_user)):
 async def billing_checkout(req: CheckoutRequest, request: Request, user=Depends(get_current_user)):
     if req.plan not in ("pro", "scale"):
         raise HTTPException(400, "Choose Pro or Scale.")
+    region = detect_billing_region(request)
+    if not region["detected"]:
+        raise HTTPException(503, "We could not verify your country. Refresh the billing page and try again.")
+    currency = region["currency"]
     base_url = FRONTEND_URL or str(request.base_url).rstrip("/")
     if req.provider == "stripe":
+        if currency != "USD":
+            raise HTTPException(400, "Stripe checkout is only available for international USD billing. Nigerian customers use Paystack NGN.")
         if not STRIPE_SECRET_KEY or not STRIPE_WEBHOOK_SECRET:
             raise HTTPException(503, "Stripe subscriptions require STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in the Modal secret.")
         return create_stripe_checkout(user, req.plan, base_url)
     if req.provider == "paystack":
-        return create_paystack_checkout(user, req.plan, base_url)
-    raise HTTPException(400, "Provider must be stripe or paystack.")
+        return create_paystack_checkout(user, req.plan, base_url, currency, region["country_code"])
+    raise HTTPException(400, "Provider must be paystack or stripe.")
 
 
 @app.post("/api/billing/verify/paystack/{reference}")
@@ -2131,13 +2269,17 @@ def developer_info(request: Request):
 
 # Public pricing/billing status
 @app.get("/api/billing/public")
-def public_billing():
+def public_billing(request: Request):
+    region = detect_billing_region(request)
+    currency = region["currency"]
     return {
         "plans": PLANS,
         "providers": {
-            "stripe": bool(STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET),
+            "stripe": bool(currency == "USD" and STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET),
             "paystack": bool(PAYSTACK_SECRET_KEY),
         },
+        "country_detected": region["detected"], "country_code": region["country_code"],
+        "currency": currency,
         "payment_activation": "Paid access is granted only by verified provider events or transaction verification.",
     }
 
@@ -2312,8 +2454,9 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
     <p id="billingProviderHint" class="small" role="status" aria-live="polite">Checking connected payment providers…</p>
     <div class="grid">
       <article class="plan"><div class="eyebrow">Starter</div><h2>Free</h2><div class="price">$0</div><p class="small">5 jobs / month · 10 min maximum per job · 1 API key</p><p class="small">No payment required.</p></article>
-      <article class="plan"><div class="eyebrow">Most popular</div><h2>Pro</h2><div class="price">$19 <span class="small">/ month</span></div><p class="small">₦25,000 / month · 100 jobs · 60 min max per job · 10 API keys · 3 queued or running job slots</p><button id="proCheckoutButton" data-checkout-plan="pro" class="btn primary" style="width:100%" onclick="checkout('pro')">Choose Pro</button></article>
-      <article class="plan"><div class="eyebrow">For teams</div><h2>Scale</h2><div class="price">$49 <span class="small">/ month</span></div><p class="small">₦65,000 / month · 500 jobs · 180 min max per job · 25 API keys · 10 queued or running job slots</p><button id="scaleCheckoutButton" data-checkout-plan="scale" class="btn primary" style="width:100%" onclick="checkout('scale')">Choose Scale</button></article>
+      <article class="plan"><div class="eyebrow">Most popular</div><h2>Pro</h2><div class="price" id="proPrice">Detecting price…</div><p class="small" id="proPlanLimits">100 jobs / month · 60 min max per job · 10 API keys · 3 queued or running job slots</p><button id="proCheckoutButton" data-checkout-plan="pro" class="btn primary" style="width:100%" onclick="checkout('pro')" disabled>Choose Pro</button></article>
+      <article class="plan"><div class="eyebrow">For teams</div><h2>Scale</h2><div class="price" id="scalePrice">Detecting price…</div><p class="small" id="scalePlanLimits">500 jobs / month · 180 min max per job · 25 API keys · 10 queued or running job slots</p><button id="scaleCheckoutButton" data-checkout-plan="scale" class="btn primary" style="width:100%" onclick="checkout('scale')" disabled>Choose Scale</button></article>
+      <p class="small muted" style="grid-column:1/-1">Your billing currency is selected automatically from your approximate connection country. Nigeria is billed in NGN; other supported countries are billed in USD. VPNs or network routing can affect country detection.</p>
     </div>
     <p id="billingMessage" class="small" style="margin-top:14px"></p>
     <button class="btn" onclick="cancelPlan()">Cancel subscription renewal</button>
@@ -2363,7 +2506,85 @@ async function submitAuth(){const email=$('authEmail').value.trim(),password=$('
 async function logout(){try{await api('/api/auth/logout',{method:'POST'});}catch(e){}localStorage.removeItem('vh_token');token='';currentUser=null;if(pollTimer)clearInterval(pollTimer);$('dashboard').classList.add('hidden');$('landing').classList.remove('hidden');$('topActions').classList.remove('hidden');}
 async function loadWorkspace(){try{const me=await api('/api/auth/me');currentUser=me.user;$('landing').classList.add('hidden');$('dashboard').classList.remove('hidden');$('topActions').classList.add('hidden');$('userLine').textContent='Signed in as '+currentUser.email;$('accountEmail').value=currentUser.email;$('endpointInfo').textContent=`REST base: ${location.origin}/v1\nMCP endpoint: ${location.origin}/mcp/\nAuthentication: X-API-Key: vh_live_… or Authorization: Bearer vh_live_…\nSubmit: POST /v1/jobs  { "url": "https://…" }\nPoll: GET /v1/jobs/{job_id}\nLong poll: GET /v1/jobs/{job_id}/wait?after_progress=…&timeout=20\nUsage: GET /v1/usage`;await Promise.all([loadUsage(),loadJobs(),loadKeys(),loadBillingProviders()]);if(pollTimer)clearInterval(pollTimer);pollTimer=setInterval(()=>{if(token)refreshActiveJobs();},2800);checkPaystackReturn();}catch(e){token='';localStorage.removeItem('vh_token');$('landing').classList.remove('hidden');$('dashboard').classList.add('hidden');$('topActions').classList.remove('hidden');}}
 function switchTab(name){activeTab=name;document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));['transcribe','jobs','account','developer','billing'].forEach(n=>$('tab-'+n).classList.toggle('hidden',n!==name));if(name==='jobs')loadJobs();}
-async function loadBillingProviders(){try{const data=await api('/api/billing/providers'),select=$('provider'),buttons=document.querySelectorAll('[data-checkout-plan]');select.innerHTML='';if(data.providers&&data.providers.length){data.providers.forEach(p=>{const option=document.createElement('option');option.value=p.id;option.textContent=p.label;select.appendChild(option);});select.value=data.default_provider||data.providers[0].id;select.disabled=false;buttons.forEach(button=>button.disabled=false);$('billingProviderHint').textContent='Connected provider detected. Subscription access is activated only after server-side payment verification and provider events.';$('billingProviderHint').className='small success';}else{const option=document.createElement('option');option.value='';option.textContent='No live payment provider configured';select.appendChild(option);select.disabled=true;buttons.forEach(button=>button.disabled=true);$('billingProviderHint').textContent='Billing is not live yet. Add a Paystack live secret key to the video-hear-secrets Modal secret, then redeploy.';$('billingProviderHint').className='small error';}}catch(e){$('billingProviderHint').textContent='Could not check payment provider configuration: '+e.message;$('billingProviderHint').className='small error';}}
+function applyBillingPrices(data){
+  const currency=data.currency;
+  const prices=data.prices||{};
+  if(!currency||!prices.pro||!prices.scale){
+    $('proPrice').textContent='Price unavailable';
+    $('scalePrice').textContent='Price unavailable';
+    return;
+  }
+  const symbol=currency==='NGN'?'₦':'
+async function loadUsage(){try{const u=await api('/api/billing/usage');$('usageCount').textContent=`${u.used} / ${u.limit}`;$('usageBar').style.width=u.percent+'%';$('usageHint').textContent=`${u.remaining} jobs available · ${u.reserved} queued or processing · ${u.minutes_processed} media minutes processed this month`;$('planName').textContent=u.plan.toUpperCase();$('planLimits').textContent=`${u.max_minutes_per_job} min max per job · ${u.job_slots} queued/running job slots · ${u.api_key_limit} API keys`;}catch(e){notify('submitMessage',e.message,'error');}}
+async function startFromLanding(){const url=$('landingUrl').value.trim();if(!url)return notify('landingMessage','Paste a supported public media URL first.','error');if(!token){showAuth('signup');$('authMessage').textContent='Create an account to submit this job. Your task will continue on the server.';return;}await loadWorkspace();$('videoUrl').value=url;switchTab('transcribe');await submitUrl();}
+async function startUploadFromLanding(){const file=$('landingFile').files[0];if(!file)return notify('landingMessage','Choose a video or audio file first.','error');if(!token){showAuth('signup');$('authMessage').textContent='Create an account to upload and transcribe this file. Your selected file will remain on this page while you sign in.';return;}await loadWorkspace();switchTab('transcribe');await submitUpload(file);}
+async function submitUrl(){const url=$('videoUrl').value.trim();if(!url)return notify('submitMessage','Paste a URL first.','error');$('submitMessage').textContent='Submitting job…';try{const data=await api('/api/transcribe/url',{method:'POST',body:JSON.stringify({url})});notify('submitMessage',`Accepted · Job ID ${data.job_id}. You can close this page; the server will keep processing.`,'success');switchTab('jobs');await loadJobs();await loadUsage();}catch(e){notify('submitMessage',e.message,'error');}}
+async function submitUpload(sourceFile){const file=sourceFile||$('mediaFile').files[0];if(!file)return notify('submitMessage','Choose an audio or video file.','error');const body=new FormData();body.append('file',file);notify('submitMessage','Uploading media…');try{const data=await api('/api/transcribe/upload',{method:'POST',body});notify('submitMessage',`Upload accepted · Job ID ${data.job_id}. Processing continues after you disconnect.`,'success');switchTab('jobs');await loadJobs();await loadUsage();}catch(e){notify('submitMessage',e.message,'error');}}
+function renderJob(j){const terminal=['completed','failed','cancelled'].includes(j.status);const progress=Number(j.progress||0).toFixed(1);const title=esc(j.url||j.filename||'Media job');const text=j.transcript?'<button class="btn transcript-trigger" type="button" onclick="openTranscript(\''+esc(j.id)+'\')"><i class="ph ph-text-align-left" aria-hidden="true"></i><span>View full transcript</span></button>':'';const segs=(j.segments||[]).slice(0,5).map(s=>'<div class="small">'+Number(s.start).toFixed(1)+'s–'+Number(s.end).toFixed(1)+'s · '+esc(s.text)+'</div>').join('');const actions=terminal?'<button class="btn danger" onclick="deleteJob(\''+esc(j.id)+'\')">Delete job</button>':(j.cancel_requested?'<button class="btn" disabled>Cancellation requested</button>':'<button class="btn danger" onclick="cancelJob(\''+esc(j.id)+'\')">Cancel job</button>');return '<article class="job" data-id="'+esc(j.id)+'"><div class="jobhead"><div class="grow"><b>'+title+'</b><div class="small">'+esc(j.progress_message||j.stage||'')+'</div></div><span class="pill status">'+esc(j.status)+(j.cancel_requested?' · cancelling':'')+' · '+progress+'%</span></div><div class="bar" style="margin-top:12px"><i style="width:'+progress+'%"></i></div><div class="row job-actions"><button class="btn" onclick="reconnectJob(\''+esc(j.id)+'\')">Refresh status</button>'+actions+'</div>'+(j.error?'<p class="error small">'+esc(j.error)+'</p>':'')+segs+text+'</article>';}
+function openTranscript(jobId){const job=lastJobs.find(item=>item.id===jobId);if(!job||typeof job.transcript!=='string'||!job.transcript)return;transcriptReturnFocus=document.activeElement;$('transcriptHeading').textContent='Full transcript';$('transcriptMeta').textContent=job.url||job.filename||'Completed media';$('transcriptContent').textContent=job.transcript;const modal=$('transcriptModal');modal.classList.remove('hidden');modal.setAttribute('aria-hidden','false');document.body.classList.add('transcript-open');$('closeTranscriptButton').focus();}
+function closeTranscript(){const modal=$('transcriptModal');if(modal.classList.contains('hidden'))return;modal.classList.add('hidden');modal.setAttribute('aria-hidden','true');document.body.classList.remove('transcript-open');if(transcriptReturnFocus&&document.contains(transcriptReturnFocus))transcriptReturnFocus.focus();transcriptReturnFocus=null;}
+async function loadJobs(){try{const data=await api('/api/jobs');lastJobs=data.jobs||[];$('jobsList').innerHTML=lastJobs.length?lastJobs.map(renderJob).join(''):'<p class="muted">No jobs yet. Start a transcription above.</p>';}catch(e){$('jobsList').textContent=e.message;}}
+async function refreshActiveJobs(){try{const data=await api('/api/jobs');lastJobs=data.jobs||[];const active=lastJobs.filter(j=>!['completed','failed','cancelled'].includes(j.status));if(active.length){$('jobsList').innerHTML=lastJobs.map(renderJob).join('');}else if(activeTab==='jobs'){$('jobsList').innerHTML=lastJobs.length?lastJobs.map(renderJob).join(''):'<p class="muted">No jobs yet.</p>';}}catch(e){}}
+async function reconnectJob(id){try{const j=await api('/api/jobs/'+encodeURIComponent(id));const index=lastJobs.findIndex(x=>x.id===id);if(index>=0)lastJobs[index]=j;else lastJobs.unshift(j);$('jobsList').innerHTML=lastJobs.map(renderJob).join('');notify('jobsMessage','Reconnected to job '+id+' · '+j.status+' · '+Number(j.progress).toFixed(1)+'%','success');switchTab('jobs');}catch(e){notify('submitMessage',e.message,'error');}}
+async function cancelJob(id){if(!confirm('Cancel this transcription job? A running job will stop at the next safe processing checkpoint.'))return;try{const d=await api('/api/jobs/'+encodeURIComponent(id)+'/cancel',{method:'POST'});notify('jobsMessage',d.status==='cancelled'?'Job cancelled.':'Cancellation requested. The worker is stopping safely.','success');await loadJobs();await loadUsage();}catch(e){notify('submitMessage',e.message,'error');}}
+async function deleteJob(id){if(!confirm('Permanently delete this job and its stored media/transcript?'))return;try{await api('/api/jobs/'+encodeURIComponent(id),{method:'DELETE'});notify('jobsMessage','Job deleted.','success');await loadJobs();}catch(e){notify('submitMessage',e.message,'error');}}
+async function deleteHistory(){if(!confirm('Permanently delete all completed, failed and cancelled jobs in your history? Active jobs will be kept.'))return;try{const d=await api('/api/jobs/history',{method:'DELETE'});notify('jobsMessage',d.deleted+' history item(s) deleted. '+d.active_preserved+' active job(s) kept.','success');await loadJobs();}catch(e){notify('submitMessage',e.message,'error');}}
+async function changePassword(){const current=$('currentPassword').value,newValue=$('newPassword').value,confirmValue=$('confirmPassword').value;if(!current||!newValue)return notify('accountMessage','Enter your current and new password.','error');if(newValue!==confirmValue)return notify('accountMessage','The new passwords do not match.','error');try{const d=await api('/api/auth/password',{method:'POST',body:JSON.stringify({current_password:current,new_password:newValue})});if(d.token){token=d.token;localStorage.setItem('vh_token',token);}['currentPassword','newPassword','confirmPassword'].forEach(id=>$(id).value='');notify('accountMessage','Password updated successfully.','success');}catch(e){notify('accountMessage',e.message,'error');}}
+async function loadKeys(){try{const data=await api('/api/keys');$('keysList').innerHTML=(data.keys||[]).map(k=>`<div class="job row"><div class="grow"><b>${esc(k.name)}</b><div class="small">${esc(k.prefix||'')} · ${k.revoked?'Revoked':'Active'}</div></div>${k.revoked?'':`<button class="btn" onclick="revokeKey('${esc(k.id)}')">Revoke</button>`}</div>`).join('')||'<p class="small">No API keys created.</p>';}catch(e){$('keysList').textContent=e.message;}}
+async function createKey(){try{const data=await api('/api/keys',{method:'POST',body:JSON.stringify({name:$('keyName').value.trim()||'Default Key'})});$('newKey').innerHTML=`<div class="code"><b>Copy this key now. It will not be shown again:</b><br>${esc(data.key)}<br><button class="btn" style="margin-top:9px" onclick="navigator.clipboard.writeText('${esc(data.key)}')">Copy key</button></div>`;loadKeys();}catch(e){$('newKey').textContent=e.message;}}
+async function revokeKey(id){if(!confirm('Revoke this API key?'))return;try{await api('/api/keys/'+id,{method:'DELETE'});loadKeys();}catch(e){alert(e.message);}}
+async function checkout(plan){const provider=$('provider').value;if(!provider)return notify('billingMessage','No payment provider is connected yet.','error');notify('billingMessage','Creating secure checkout…');try{const data=await api('/api/billing/checkout',{method:'POST',body:JSON.stringify({plan,provider})});location.href=data.checkout_url;}catch(e){notify('billingMessage',e.message,'error');}}
+async function cancelPlan(){if(!confirm('Request cancellation of subscription renewal?'))return;try{const d=await api('/api/billing/cancel',{method:'POST'});notify('billingMessage',d.cancel_at_period_end?'Cancellation scheduled at the end of the billing period.':'Cancellation requested.','success');}catch(e){notify('billingMessage',e.message,'error');}}
+async function checkPaystackReturn(){const params=new URLSearchParams(location.search);try{if(params.get('billing')==='paystack'&&params.get('reference')){const data=await api('/api/billing/verify/paystack/'+encodeURIComponent(params.get('reference')),{method:'POST'});notify('billingMessage',`Payment verified. ${data.plan.toUpperCase()} is active.`,'success');history.replaceState({},'',location.pathname);await loadUsage();}else if(params.get('billing')==='success'&&params.get('session_id')){const data=await api('/api/billing/verify/stripe/'+encodeURIComponent(params.get('session_id')),{method:'POST'});notify('billingMessage',`Payment verified. ${data.plan.toUpperCase()} is active.`,'success');history.replaceState({},'',location.pathname);await loadUsage();}}catch(e){notify('billingMessage',e.message,'error');}}
+if(token)loadWorkspace();
+</script>
+</body>
+</html>
+INDEX_HTML_EOF
+
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=3 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=8)"
+
+CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+;
+  const format=(value)=>currency==='NGN'?Number(value).toLocaleString('en-NG') : Number(value).toLocaleString('en-US');
+  $('proPrice').innerHTML=esc(symbol+format(prices.pro.amount))+' <span class="small">/ month</span>';
+  $('scalePrice').innerHTML=esc(symbol+format(prices.scale.amount))+' <span class="small">/ month</span>';
+}
+async function loadBillingProviders(){
+  try{
+    const data=await api('/api/billing/providers');
+    const select=$('provider');
+    const buttons=document.querySelectorAll('[data-checkout-plan]');
+    applyBillingPrices(data);
+    select.innerHTML='';
+    if(!data.country_detected){
+      const option=document.createElement('option');option.value='';option.textContent='Country detection unavailable';select.appendChild(option);
+      select.disabled=true;buttons.forEach(button=>button.disabled=true);
+      $('billingProviderHint').textContent=data.message||'We could not verify your country. Refresh and try again.';
+      $('billingProviderHint').className='small error';
+      $('proPrice').textContent='Unavailable';$('scalePrice').textContent='Unavailable';
+      return;
+    }
+    if(data.providers&&data.providers.length){
+      data.providers.forEach(p=>{const option=document.createElement('option');option.value=p.id;option.textContent=p.label;select.appendChild(option);});
+      select.value=data.default_provider||data.providers[0].id;select.disabled=data.providers.length<2;
+      buttons.forEach(button=>button.disabled=false);
+      $('billingProviderHint').textContent=data.message+' Payment provider connected. Paid access is activated only after server-side payment verification.';
+      $('billingProviderHint').className='small success';
+    }else{
+      const option=document.createElement('option');option.value='';option.textContent='No live payment provider configured';select.appendChild(option);
+      select.disabled=true;buttons.forEach(button=>button.disabled=true);
+      $('billingProviderHint').textContent=data.message+' No live payment provider is configured.';
+      $('billingProviderHint').className='small error';
+    }
+  }catch(e){
+    $('billingProviderHint').textContent='Could not check payment provider configuration: '+e.message;
+    $('billingProviderHint').className='small error';
+    document.querySelectorAll('[data-checkout-plan]').forEach(button=>button.disabled=true);
+  }
+}
 async function loadUsage(){try{const u=await api('/api/billing/usage');$('usageCount').textContent=`${u.used} / ${u.limit}`;$('usageBar').style.width=u.percent+'%';$('usageHint').textContent=`${u.remaining} jobs available · ${u.reserved} queued or processing · ${u.minutes_processed} media minutes processed this month`;$('planName').textContent=u.plan.toUpperCase();$('planLimits').textContent=`${u.max_minutes_per_job} min max per job · ${u.job_slots} queued/running job slots · ${u.api_key_limit} API keys`;}catch(e){notify('submitMessage',e.message,'error');}}
 async function startFromLanding(){const url=$('landingUrl').value.trim();if(!url)return notify('landingMessage','Paste a supported public media URL first.','error');if(!token){showAuth('signup');$('authMessage').textContent='Create an account to submit this job. Your task will continue on the server.';return;}await loadWorkspace();$('videoUrl').value=url;switchTab('transcribe');await submitUrl();}
 async function startUploadFromLanding(){const file=$('landingFile').files[0];if(!file)return notify('landingMessage','Choose a video or audio file first.','error');if(!token){showAuth('signup');$('authMessage').textContent='Create an account to upload and transcribe this file. Your selected file will remain on this page while you sign in.';return;}await loadWorkspace();switchTab('transcribe');await submitUpload(file);}
