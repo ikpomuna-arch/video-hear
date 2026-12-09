@@ -3,7 +3,7 @@
 # and verified Stripe/Paystack subscription execution.
 # One Dockerfile contains the complete application.
 
-FROM python:3.11-slim
+FROM public.ecr.aws/docker/library/python:3.11-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PORT=8000 \
