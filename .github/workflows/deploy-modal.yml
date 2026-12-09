@@ -52,3 +52,30 @@ jobs:
             --max-containers 1 \
             --unauthenticated \
             --yes
+
+      - name: Probe live service and collect Modal startup diagnostics
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+        shell: bash
+        run: |
+          set +e
+          echo "---- Triggering the public health route ----"
+          for attempt in {1..12}; do
+            code="$(curl -sS --max-time 12 -o /tmp/video-hear-health.json -w "%{http_code}" https://ikpo02087--video-hear-platform-server.us-east.modal.direct/health 2>/dev/null)"
+            echo "Health probe ${attempt}: HTTP ${code:-000}"
+            if [ "${code}" = "200" ]; then
+              cat /tmp/video-hear-health.json
+              break
+            fi
+            if [ -f /tmp/video-hear-health.json ]; then
+              cat /tmp/video-hear-health.json
+            fi
+            sleep 5
+          done
+
+          echo "---- Modal Server metadata ----"
+          modal server info video-hear-platform/Server --json || true
+
+          echo "---- Modal Server logs (latest 200 entries) ----"
+          modal server logs video-hear-platform/Server --tail 200 --timestamps || true
