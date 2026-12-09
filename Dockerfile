@@ -2514,7 +2514,44 @@ function applyBillingPrices(data){
     $('scalePrice').textContent='Price unavailable';
     return;
   }
-  const symbol=currency==='NGN'?'₦':'
+  const symbol=currency==='NGN'?'₦':'$';
+  const format=(value)=>currency==='NGN'?Number(value).toLocaleString('en-NG'):Number(value).toLocaleString('en-US');
+  $('proPrice').innerHTML=esc(symbol+format(prices.pro.amount))+' <span class="small">/ month</span>';
+  $('scalePrice').innerHTML=esc(symbol+format(prices.scale.amount))+' <span class="small">/ month</span>';
+}
+async function loadBillingProviders(){
+  try{
+    const data=await api('/api/billing/providers');
+    const select=$('provider');
+    const buttons=document.querySelectorAll('[data-checkout-plan]');
+    applyBillingPrices(data);
+    select.innerHTML='';
+    if(!data.country_detected){
+      const option=document.createElement('option');option.value='';option.textContent='Country detection unavailable';select.appendChild(option);
+      select.disabled=true;buttons.forEach(button=>button.disabled=true);
+      $('billingProviderHint').textContent=data.message||'We could not verify your country. Refresh and try again.';
+      $('billingProviderHint').className='small error';
+      $('proPrice').textContent='Unavailable';$('scalePrice').textContent='Unavailable';
+      return;
+    }
+    if(data.providers&&data.providers.length){
+      data.providers.forEach(p=>{const option=document.createElement('option');option.value=p.id;option.textContent=p.label;select.appendChild(option);});
+      select.value=data.default_provider||data.providers[0].id;select.disabled=data.providers.length<2;
+      buttons.forEach(button=>button.disabled=false);
+      $('billingProviderHint').textContent=data.message+' Payment provider connected. Paid access is activated only after server-side payment verification.';
+      $('billingProviderHint').className='small success';
+    }else{
+      const option=document.createElement('option');option.value='';option.textContent='No live payment provider configured';select.appendChild(option);
+      select.disabled=true;buttons.forEach(button=>button.disabled=true);
+      $('billingProviderHint').textContent=data.message+' No live payment provider is configured.';
+      $('billingProviderHint').className='small error';
+    }
+  }catch(e){
+    $('billingProviderHint').textContent='Could not check payment provider configuration: '+e.message;
+    $('billingProviderHint').className='small error';
+    document.querySelectorAll('[data-checkout-plan]').forEach(button=>button.disabled=true);
+  }
+}
 async function loadUsage(){try{const u=await api('/api/billing/usage');$('usageCount').textContent=`${u.used} / ${u.limit}`;$('usageBar').style.width=u.percent+'%';$('usageHint').textContent=`${u.remaining} jobs available · ${u.reserved} queued or processing · ${u.minutes_processed} media minutes processed this month`;$('planName').textContent=u.plan.toUpperCase();$('planLimits').textContent=`${u.max_minutes_per_job} min max per job · ${u.job_slots} queued/running job slots · ${u.api_key_limit} API keys`;}catch(e){notify('submitMessage',e.message,'error');}}
 async function startFromLanding(){const url=$('landingUrl').value.trim();if(!url)return notify('landingMessage','Paste a supported public media URL first.','error');if(!token){showAuth('signup');$('authMessage').textContent='Create an account to submit this job. Your task will continue on the server.';return;}await loadWorkspace();$('videoUrl').value=url;switchTab('transcribe');await submitUrl();}
 async function startUploadFromLanding(){const file=$('landingFile').files[0];if(!file)return notify('landingMessage','Choose a video or audio file first.','error');if(!token){showAuth('signup');$('authMessage').textContent='Create an account to upload and transcribe this file. Your selected file will remain on this page while you sign in.';return;}await loadWorkspace();switchTab('transcribe');await submitUpload(file);}
