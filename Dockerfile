@@ -108,6 +108,7 @@ STRIPE_PRICE_PRO = os.getenv("STRIPE_PRICE_PRO", "")
 STRIPE_PRICE_SCALE = os.getenv("STRIPE_PRICE_SCALE", "")
 
 PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "")
+PAYSTACK_WEBHOOK_SECRET = os.getenv("PAYSTACK_WEBHOOK_SECRET", "")
 PAYSTACK_PUBLIC_KEY = os.getenv("PAYSTACK_PUBLIC_KEY", "")
 PAYSTACK_PLAN_PRO = os.getenv("PAYSTACK_PLAN_PRO", "")
 PAYSTACK_PLAN_SCALE = os.getenv("PAYSTACK_PLAN_SCALE", "")
@@ -1820,12 +1821,41 @@ async def stripe_webhook(request: Request):
 @app.post("/api/billing/webhook/paystack")
 async def paystack_webhook(request: Request):
     if not PAYSTACK_SECRET_KEY:
-        raise HTTPException(503, "Paystack secret is not configured.")
+        raise HTTPException(503, "Paystack Live Secret Key is not configured.")
     raw = await request.body()
-    supplied = request.headers.get("x-paystack-signature", "")
-    expected = hmac.new(PAYSTACK_SECRET_KEY.encode(), raw, hashlib.sha512).hexdigest()
-    if not supplied or not hmac.compare_digest(expected, supplied):
-        raise HTTPException(400, "Invalid Paystack webhook signature.")
+
+    # Prefer Paystack's current timestamped signing-secret header. Keep the
+    # legacy X-Paystack-Signature check while Paystack transitions the account.
+    signed_header = request.headers.get("paystack-signature", "")
+    if signed_header:
+        if not PAYSTACK_WEBHOOK_SECRET:
+            raise HTTPException(503, "PAYSTACK_WEBHOOK_SECRET is required for Paystack-Signature webhooks.")
+        timestamp = None
+        signatures = []
+        for part in signed_header.split(","):
+            key, sep, value = part.partition("=")
+            if not sep:
+                continue
+            key, value = key.strip(), value.strip()
+            if key == "t":
+                if timestamp is not None or not re.fullmatch(r"[0-9]+", value):
+                    raise HTTPException(400, "Invalid Paystack webhook timestamp.")
+                timestamp = int(value)
+            elif key == "v1":
+                key_id, colon, signature = value.partition(":")
+                if colon and re.fullmatch(r"[0-9a-f]{128}", signature):
+                    signatures.append((key_id, signature))
+        if timestamp is None or not signatures or abs(int(time.time()) - timestamp) > 300:
+            raise HTTPException(400, "Invalid or expired Paystack webhook signature.")
+        message = str(timestamp).encode("ascii") + b"." + raw
+        expected = hmac.new(PAYSTACK_WEBHOOK_SECRET.encode(), message, hashlib.sha512).hexdigest()
+        if not any(hmac.compare_digest(expected, signature) for _, signature in signatures):
+            raise HTTPException(400, "Invalid Paystack webhook signature.")
+    else:
+        supplied = request.headers.get("x-paystack-signature", "")
+        expected = hmac.new(PAYSTACK_SECRET_KEY.encode(), raw, hashlib.sha512).hexdigest()
+        if not supplied or not hmac.compare_digest(expected, supplied):
+            raise HTTPException(400, "Invalid Paystack webhook signature.")
     try:
         event = json.loads(raw.decode("utf-8"))
     except Exception:
