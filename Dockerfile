@@ -1981,13 +1981,23 @@ RUN cat > /app/static/index.html <<'INDEX_HTML_EOF'
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Video Hear — Hear Everything</title>
 <meta name="description" content="Transcribe video and audio with persistent jobs, API and MCP access.">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.2/src/regular/style.css">
 <style>
 @font-face{font-family:"Video Hear Inter";src:url("/assets/fonts/inter-regular.otf") format("opentype");font-style:normal;font-weight:400;font-display:swap}
 @font-face{font-family:"Video Hear Inter";src:url("/assets/fonts/inter-medium.otf") format("opentype");font-style:normal;font-weight:500;font-display:swap}
 @font-face{font-family:"Video Hear Inter";src:url("/assets/fonts/inter-semibold.otf") format("opentype");font-style:normal;font-weight:600;font-display:swap}
 @font-face{font-family:"Video Hear Inter";src:url("/assets/fonts/inter-bold.otf") format("opentype");font-style:normal;font-weight:700;font-display:swap}
 :root{color-scheme:dark;--bg:#050505;--panel:rgba(255,255,255,.055);--line:rgba(255,255,255,.12);--muted:#a1a1aa;--white:#fff}
-*{box-sizing:border-box}html{-webkit-text-size-adjust:100%;text-size-adjust:100%;scroll-behavior:smooth}body{margin:0;overflow-x:hidden;background:radial-gradient(ellipse at 50% -15%,#292929 0,#111 34%,#050505 72%);color:var(--white);font-family:"Video Hear Inter",Inter,sans-serif;font-size:15px;line-height:1.55;min-height:100vh}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%;text-size-adjust:100%;scroll-behavior:smooth}body{margin:0;overflow-x:hidden;background:#050505;color:var(--white);font-family:"Video Hear Inter",Inter,sans-serif;font-size:15px;line-height:1.55;min-height:100vh}
+#ambientBackdrop{position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none;background:#050505}
+.ambient-shot{position:absolute;inset:-6%;background-size:cover;background-position:center;opacity:0;filter:saturate(.72) contrast(1.06);will-change:transform,opacity;animation:ambientCrossfade 36s linear infinite,ambientDrift 36s ease-in-out infinite}
+.ambient-shot:nth-child(1){background-image:url("https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=2400&q=85");animation-delay:0s,0s}
+.ambient-shot:nth-child(2){background-image:url("https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=2400&q=85");animation-delay:-12s,-12s}
+.ambient-shot:nth-child(3){background-image:url("https://images.unsplash.com/photo-1516321318423-f06f85e504b3?auto=format&fit=crop&w=2400&q=85");animation-delay:-24s,-24s}
+#ambientBackdrop:after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(5,5,5,.72),rgba(5,5,5,.80) 45%,rgba(5,5,5,.91)),radial-gradient(ellipse at 50% 0,rgba(255,255,255,.10),transparent 62%);z-index:2}
+body>:not(#ambientBackdrop){position:relative;z-index:1}
+@keyframes ambientCrossfade{0%,2%{opacity:0}7%,27%{opacity:.42}33%,100%{opacity:0}}
+@keyframes ambientDrift{0%,100%{transform:scale(1.04) translate3d(-.6%,0,0)}50%{transform:scale(1.14) translate3d(.8%,.6%,0)}}
 button,input,select,textarea{font:inherit}button{cursor:pointer;min-height:44px}a{color:#fff}
 .wrap{width:min(1120px,calc(100% - 34px));margin:0 auto}.top{min-height:76px;display:flex;align-items:center;justify-content:space-between;gap:14px;border-bottom:1px solid var(--line)}
 .brand{display:flex;align-items:center;gap:11px;font-weight:800;letter-spacing:.15em;font-size:14px;white-space:nowrap}.brandmark{width:34px;height:34px;flex:0 0 34px;border:1px solid #fff;border-radius:11px;display:grid;place-items:center;background:linear-gradient(145deg,#fff,#777);color:#050505;font-weight:900}
@@ -1998,14 +2008,27 @@ button,input,select,textarea{font:inherit}button{cursor:pointer;min-height:44px}
 .field{display:block;width:100%;min-width:0;min-height:48px;background:#080808;border:1px solid #333;color:white;padding:14px 15px;border-radius:13px;outline:none}.field:focus{border-color:#aaa}.row{display:flex;gap:12px;align-items:center;min-width:0}.row>*{min-width:0}.grow{flex:1}
 .tabs{display:flex;gap:8px;flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-x:contain;margin:22px 0;padding:2px 0 8px;scrollbar-width:thin}.tab{flex:0 0 auto;padding:10px 15px;border-radius:999px;border:1px solid var(--line);color:#ccc;background:transparent;white-space:nowrap}.tab.active{background:#fff;color:#050505;border-color:#fff}
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.stat{min-width:0;padding:18px;border:1px solid var(--line);border-radius:17px;background:rgba(0,0,0,.28)}.stat strong{display:block;font-size:25px;letter-spacing:-.04em;overflow-wrap:anywhere}.bar{height:8px;border-radius:99px;background:#333;overflow:hidden}.bar>i{display:block;height:100%;width:0;background:#fff;border-radius:99px;transition:width .35s ease}
-.job{min-width:0;border:1px solid var(--line);background:rgba(0,0,0,.28);border-radius:17px;padding:17px;margin-top:12px}.jobhead{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}.jobhead .grow{overflow-wrap:anywhere}.job-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.status{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.07em;color:#ddd}.pill{border:1px solid var(--line);border-radius:99px;padding:5px 9px;white-space:normal;overflow-wrap:anywhere}.transcript{white-space:pre-wrap;max-height:320px;overflow:auto;color:#ddd;font-size:13px;margin-top:13px}
+.job{min-width:0;border:1px solid var(--line);background:rgba(0,0,0,.28);border-radius:17px;padding:17px;margin-top:12px}.jobhead{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}.jobhead .grow{overflow-wrap:anywhere}.job-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.status{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.07em;color:#ddd}.pill{border:1px solid var(--line);border-radius:99px;padding:5px 9px;white-space:normal;overflow-wrap:anywhere}.transcript-trigger{display:inline-flex;align-items:center;gap:9px;margin-top:12px}.transcript-trigger .ph{font-size:18px}
+.transcript-modal{position:fixed;inset:0;z-index:30;display:grid;place-items:center;padding:max(14px,env(safe-area-inset-top)) 14px max(14px,env(safe-area-inset-bottom))}
+.transcript-backdrop{position:absolute;inset:0;background:rgba(0,0,0,.78);backdrop-filter:blur(18px)}
+.transcript-dialog{position:relative;z-index:1;width:min(920px,100%);height:min(820px,calc(100dvh - 28px));max-height:calc(100dvh - 28px);display:flex;flex-direction:column;overflow:hidden;padding:clamp(18px,3.5vw,32px);animation:transcriptEnter .24s ease-out}
+.transcript-topbar{display:flex;align-items:flex-start;gap:18px;justify-content:space-between;padding-bottom:18px;border-bottom:1px solid var(--line)}
+.transcript-heading{min-width:0}.transcript-heading h2{margin:7px 0 4px;font-size:clamp(20px,3vw,27px);letter-spacing:-.04em}.transcript-meta{max-width:72ch;overflow-wrap:anywhere}
+.transcript-close{width:46px;height:46px;min-width:46px;padding:0;display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;color:#fff;background:rgba(255,255,255,.08);transition:background .18s ease,border-color .18s ease,transform .18s ease}
+.transcript-close:hover{background:rgba(255,255,255,.16);border-color:rgba(255,255,255,.35);transform:rotate(90deg)}
+.transcript-close .ph{font-size:23px;line-height:1}
+.transcript-content{flex:1;min-height:0;overflow:auto;margin-top:18px;padding:20px;border:1px solid var(--line);border-radius:16px;background:rgba(0,0,0,.34);color:#e9e9ec;font-size:14px;line-height:1.85;white-space:pre-wrap;overflow-wrap:anywhere;overscroll-behavior:contain}
+body.transcript-open{overflow:hidden}
+@keyframes transcriptEnter{from{opacity:0;transform:translateY(12px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
 .plan{min-width:0;padding:19px;border:1px solid var(--line);border-radius:18px;background:#090909}.price{font-size:28px;font-weight:800;letter-spacing:-.05em;margin:8px 0}.modal{position:fixed;inset:0;background:rgba(0,0,0,.8);backdrop-filter:blur(12px);display:grid;place-items:center;overflow-y:auto;padding:max(12px,env(safe-area-inset-top)) 12px max(12px,env(safe-area-inset-bottom));z-index:5}.modalbox{width:min(430px,100%);max-height:calc(100dvh - 24px);overflow-y:auto;padding:24px}.hidden{display:none!important}.error{color:#ff9f9f}.success{color:#c9f7d2}.code{font:12px ui-monospace,SFMono-Regular,monospace;overflow-wrap:anywhere;background:#080808;border:1px solid #333;border-radius:12px;padding:12px}
 footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
 @media(max-width:720px){.wrap{width:min(100% - 24px,1120px)}.grid{grid-template-columns:1fr}.hero{padding-top:48px}.panel{padding:17px}.top{min-height:66px}.row.mobilecol{align-items:stretch;flex-direction:column}.row.mobilecol .btn{width:100%}.jobhead{align-items:flex-start}.stat{padding:16px}.modalbox{padding:19px}}
-@media(max-width:480px){body{font-size:14px}.wrap{width:calc(100% - 20px)}.top{gap:8px}.brand{font-size:11px;letter-spacing:.11em;gap:7px}.brandmark{width:30px;height:30px;flex-basis:30px}.actions{gap:6px}.actions .btn{padding:9px 10px;font-size:12px}.hero h1{font-size:clamp(34px,11vw,48px)}.hero p{font-size:15px}.panel{padding:15px;border-radius:18px}.tabs{margin:16px 0}.tab{padding:9px 12px;font-size:12px}.job{padding:14px}.job-actions .btn{flex:1 1 120px}.jobhead .pill{max-width:100%}.modalbox{padding:16px}}
+@media(prefers-reduced-motion:reduce){.ambient-shot{animation:none;opacity:.22}.transcript-dialog{animation:none}.transcript-close{transition:none}}
+ @media(max-width:480px){body{font-size:14px}.wrap{width:calc(100% - 20px)}.top{gap:8px}.brand{font-size:11px;letter-spacing:.11em;gap:7px}.brandmark{width:30px;height:30px;flex-basis:30px}.actions{gap:6px}.actions .btn{padding:9px 10px;font-size:12px}.hero h1{font-size:clamp(34px,11vw,48px)}.hero p{font-size:15px}.panel{padding:15px;border-radius:18px}.tabs{margin:16px 0}.tab{padding:9px 12px;font-size:12px}.job{padding:14px}.job-actions .btn{flex:1 1 120px}.jobhead .pill{max-width:100%}.modalbox{padding:16px}}
 </style>
 </head>
 <body>
+<div id="ambientBackdrop" aria-hidden="true"><div class="ambient-shot"></div><div class="ambient-shot"></div><div class="ambient-shot"></div></div>
 <header class="wrap top">
   <div class="brand"><span class="brandmark">VH</span><span>VIDEO HEAR</span></div>
   <div class="actions" id="topActions"><button class="btn" onclick="showAuth('login')">Log in</button><button class="btn primary" onclick="showAuth('signup')">Create account</button></div>
@@ -2098,7 +2121,7 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
 
 <div id="authModal" class="modal hidden">
   <div class="glass modalbox">
-    <div class="row"><h2 class="grow" id="authHeading">Create account</h2><button class="btn" onclick="hideAuth()">✕</button></div>
+    <div class="row"><h2 class="grow" id="authHeading">Create account</h2><button class="transcript-close" type="button" aria-label="Close sign in dialog" onclick="hideAuth()"><i class="ph ph-x" aria-hidden="true"></i></button></div>
     <label class="small">Name</label><input id="authName" class="field" style="margin:5px 0 12px" placeholder="Your name">
     <label class="small">Email</label><input id="authEmail" class="field" style="margin:5px 0 12px" type="email" placeholder="you@example.com">
     <label class="small">Password (8+ characters)</label><input id="authPassword" class="field" style="margin:5px 0 12px" type="password" placeholder="Password">
@@ -2108,10 +2131,25 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
   </div>
 </div>
 
+<div id="transcriptModal" class="transcript-modal hidden" aria-hidden="true">
+  <div class="transcript-backdrop"></div>
+  <section class="glass transcript-dialog" role="dialog" aria-modal="true" aria-labelledby="transcriptHeading">
+    <div class="transcript-topbar">
+      <div class="transcript-heading">
+        <div class="eyebrow">Transcript viewer</div>
+        <h2 id="transcriptHeading">Full transcript</h2>
+        <p id="transcriptMeta" class="small transcript-meta"></p>
+      </div>
+      <button id="closeTranscriptButton" class="transcript-close" type="button" aria-label="Close transcript" onclick="closeTranscript()"><i class="ph ph-x" aria-hidden="true"></i></button>
+    </div>
+    <div id="transcriptContent" class="transcript-content" tabindex="0"></div>
+  </section>
+</div>
+
 <footer class="wrap">Video Hear · Durable transcription jobs · REST API · Model Context Protocol</footer>
 
 <script>
-let token=localStorage.getItem('vh_token')||'',currentUser=null,authMode='signup',activeTab='transcribe',pollTimer=null,lastJobs=[];
+let token=localStorage.getItem('vh_token')||'',currentUser=null,authMode='signup',activeTab='transcribe',pollTimer=null,lastJobs=[],transcriptReturnFocus=null;
 const $=id=>document.getElementById(id);
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function notify(id,msg,cls=''){const el=$(id);if(el){el.textContent=msg;el.className='small '+cls;}}
@@ -2127,7 +2165,9 @@ async function loadUsage(){try{const u=await api('/api/billing/usage');$('usageC
 async function startFromLanding(){const url=$('landingUrl').value.trim();if(!url)return;if(!token){showAuth('signup');$('authMessage').textContent='Create an account to submit this job. Your task will continue on the server.';return;}await loadWorkspace();$('videoUrl').value=url;switchTab('transcribe');await submitUrl();}
 async function submitUrl(){const url=$('videoUrl').value.trim();if(!url)return notify('submitMessage','Paste a URL first.','error');$('submitMessage').textContent='Submitting job…';try{const data=await api('/api/transcribe/url',{method:'POST',body:JSON.stringify({url})});notify('submitMessage',`Accepted · Job ID ${data.job_id}. You can close this page; the server will keep processing.`,'success');switchTab('jobs');await loadJobs();await loadUsage();}catch(e){notify('submitMessage',e.message,'error');}}
 async function submitUpload(){const file=$('mediaFile').files[0];if(!file)return notify('submitMessage','Choose an audio or video file.','error');const body=new FormData();body.append('file',file);notify('submitMessage','Uploading media…');try{const data=await api('/api/transcribe/upload',{method:'POST',body});notify('submitMessage',`Upload accepted · Job ID ${data.job_id}. Processing continues after you disconnect.`,'success');switchTab('jobs');await loadJobs();await loadUsage();}catch(e){notify('submitMessage',e.message,'error');}}
-function renderJob(j){const terminal=['completed','failed','cancelled'].includes(j.status);const progress=Number(j.progress||0).toFixed(1);const title=esc(j.url||j.filename||'Media job');const text=j.transcript?'<details class="transcript"><summary>View full transcript</summary>'+esc(j.transcript)+'</details>':'';const segs=(j.segments||[]).slice(0,5).map(s=>'<div class="small">'+Number(s.start).toFixed(1)+'s–'+Number(s.end).toFixed(1)+'s · '+esc(s.text)+'</div>').join('');const actions=terminal?'<button class="btn danger" onclick="deleteJob(\''+esc(j.id)+'\')">Delete job</button>':(j.cancel_requested?'<button class="btn" disabled>Cancellation requested</button>':'<button class="btn danger" onclick="cancelJob(\''+esc(j.id)+'\')">Cancel job</button>');return '<article class="job" data-id="'+esc(j.id)+'"><div class="jobhead"><div class="grow"><b>'+title+'</b><div class="small">'+esc(j.progress_message||j.stage||'')+'</div></div><span class="pill status">'+esc(j.status)+(j.cancel_requested?' · cancelling':'')+' · '+progress+'%</span></div><div class="bar" style="margin-top:12px"><i style="width:'+progress+'%"></i></div><div class="row job-actions"><button class="btn" onclick="reconnectJob(\''+esc(j.id)+'\')">Refresh status</button>'+actions+'</div>'+(j.error?'<p class="error small">'+esc(j.error)+'</p>':'')+segs+text+'</article>';}
+function renderJob(j){const terminal=['completed','failed','cancelled'].includes(j.status);const progress=Number(j.progress||0).toFixed(1);const title=esc(j.url||j.filename||'Media job');const text=j.transcript?'<button class="btn transcript-trigger" type="button" onclick="openTranscript(\''+esc(j.id)+'\')"><i class="ph ph-text-align-left" aria-hidden="true"></i><span>View full transcript</span></button>':'';const segs=(j.segments||[]).slice(0,5).map(s=>'<div class="small">'+Number(s.start).toFixed(1)+'s–'+Number(s.end).toFixed(1)+'s · '+esc(s.text)+'</div>').join('');const actions=terminal?'<button class="btn danger" onclick="deleteJob(\''+esc(j.id)+'\')">Delete job</button>':(j.cancel_requested?'<button class="btn" disabled>Cancellation requested</button>':'<button class="btn danger" onclick="cancelJob(\''+esc(j.id)+'\')">Cancel job</button>');return '<article class="job" data-id="'+esc(j.id)+'"><div class="jobhead"><div class="grow"><b>'+title+'</b><div class="small">'+esc(j.progress_message||j.stage||'')+'</div></div><span class="pill status">'+esc(j.status)+(j.cancel_requested?' · cancelling':'')+' · '+progress+'%</span></div><div class="bar" style="margin-top:12px"><i style="width:'+progress+'%"></i></div><div class="row job-actions"><button class="btn" onclick="reconnectJob(\''+esc(j.id)+'\')">Refresh status</button>'+actions+'</div>'+(j.error?'<p class="error small">'+esc(j.error)+'</p>':'')+segs+text+'</article>';}
+function openTranscript(jobId){const job=lastJobs.find(item=>item.id===jobId);if(!job||typeof job.transcript!=='string'||!job.transcript)return;transcriptReturnFocus=document.activeElement;$('transcriptHeading').textContent='Full transcript';$('transcriptMeta').textContent=job.url||job.filename||'Completed media';$('transcriptContent').textContent=job.transcript;const modal=$('transcriptModal');modal.classList.remove('hidden');modal.setAttribute('aria-hidden','false');document.body.classList.add('transcript-open');$('closeTranscriptButton').focus();}
+function closeTranscript(){const modal=$('transcriptModal');if(modal.classList.contains('hidden'))return;modal.classList.add('hidden');modal.setAttribute('aria-hidden','true');document.body.classList.remove('transcript-open');if(transcriptReturnFocus&&document.contains(transcriptReturnFocus))transcriptReturnFocus.focus();transcriptReturnFocus=null;}
 async function loadJobs(){try{const data=await api('/api/jobs');lastJobs=data.jobs||[];$('jobsList').innerHTML=lastJobs.length?lastJobs.map(renderJob).join(''):'<p class="muted">No jobs yet. Start a transcription above.</p>';}catch(e){$('jobsList').textContent=e.message;}}
 async function refreshActiveJobs(){try{const data=await api('/api/jobs');lastJobs=data.jobs||[];const active=lastJobs.filter(j=>!['completed','failed','cancelled'].includes(j.status));if(active.length){$('jobsList').innerHTML=lastJobs.map(renderJob).join('');}else if(activeTab==='jobs'){$('jobsList').innerHTML=lastJobs.length?lastJobs.map(renderJob).join(''):'<p class="muted">No jobs yet.</p>';}}catch(e){}}
 async function reconnectJob(id){try{const j=await api('/api/jobs/'+encodeURIComponent(id));const index=lastJobs.findIndex(x=>x.id===id);if(index>=0)lastJobs[index]=j;else lastJobs.unshift(j);$('jobsList').innerHTML=lastJobs.map(renderJob).join('');notify('jobsMessage','Reconnected to job '+id+' · '+j.status+' · '+Number(j.progress).toFixed(1)+'%','success');switchTab('jobs');}catch(e){notify('submitMessage',e.message,'error');}}
