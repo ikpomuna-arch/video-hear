@@ -27,7 +27,7 @@ RUN pip install --no-cache-dir \
     "uvicorn[standard]>=0.30,<1" \
     "fastmcp>=2.0,<3" \
     "faster-whisper>=1.0" \
-    "yt-dlp>=2024.4" \
+    "yt-dlp[default]==2026.12.06" \
     "python-multipart>=0.0.9" \
     "pydantic>=2.6,<3" \
     "requests>=2.31" \
@@ -698,11 +698,31 @@ def recover_interrupted_jobs():
 # ---------------------------------------------------------------------------
 # Media pipeline
 # ---------------------------------------------------------------------------
+YOUTUBE_BLOCKED_DOMAINS = (
+    "youtube.com", "youtu.be", "youtube-nocookie.com",
+    "youtube.googleapis.com", "youtubei.googleapis.com",
+    "googlevideo.com", "youtubeeducation.com",
+)
+
+
+def is_youtube_host(hostname):
+    host = (hostname or "").lower().rstrip(".")
+    return any(host == domain or host.endswith("." + domain) for domain in YOUTUBE_BLOCKED_DOMAINS)
+
+
 def validate_media_url(url):
     parsed = urlparse(url.strip())
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise HTTPException(400, "Enter a valid http or https media URL.")
-    hostname = parsed.hostname.lower()
+    hostname = parsed.hostname.lower().rstrip(".")
+    if is_youtube_host(hostname):
+        raise HTTPException(
+            400,
+            "YouTube is no longer a supported source in Video Hear. Use a public link from "
+            "Vimeo, Dailymotion, TikTok, Instagram, Facebook, X, Reddit, Twitch, Rumble, "
+            "PeerTube, SoundCloud or Internet Archive, or upload an audio/video file directly. "
+            "The media must be publicly accessible and permitted for processing."
+        )
     if hostname in ("localhost", "localhost.localdomain") or hostname.endswith(".local"):
         raise HTTPException(400, "Local or private network URLs are not accepted.")
     import ipaddress
@@ -731,11 +751,9 @@ def user_facing_download_error(exc):
     lowered = message.lower().replace("’", "'")
     if "sign in to confirm" in lowered and "not a bot" in lowered:
         return (
-            "YouTube requires browser/account verification for this request and has blocked "
-            "Video Hear's server from retrieving the media. This is a YouTube access restriction, "
-            "not a transcription failure. Do not keep retrying this same URL. To continue, use "
-            "Upload media with a video/audio file you are authorised to process, or provide a "
-            "direct media URL from a source that permits server-side access."
+            "YouTube is no longer a supported source in Video Hear. Use a public media link from "
+            "one of the supported providers, a direct media URL, or upload an audio/video file "
+            "you are authorised to process."
         )
     return message[:1500]
 
@@ -979,9 +997,9 @@ def process_job(job_id):
         log.info("Job %s cancelled by user.", job_id)
     except Exception as exc:
         user_error = user_facing_download_error(exc)
-        if user_error.startswith("YouTube requires browser/account verification"):
-            log.warning("Job %s was blocked by YouTube verification; no automated retry will be attempted.", job_id)
-            failure_message = "YouTube requires verification · upload the media file instead"
+        if "YouTube is no longer a supported source" in user_error:
+            log.info("Job %s rejected because YouTube is not a supported source.", job_id)
+            failure_message = "Unsupported source · choose another provider or upload a file"
         else:
             log.exception("Job %s failed", job_id)
             failure_message = "Processing failed"
@@ -2066,9 +2084,13 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
     <p>Transcribe videos and audio, track every job independently, and reconnect whenever you need to — through the website, developer API or MCP.</p>
   </div>
   <div class="glass panel">
-    <h2>Start with a video link</h2>
-    <p class="muted">Sign in to submit a job. Processing continues on the server when you close this page.</p>
-    <div class="row mobilecol" style="margin-top:16px"><input id="landingUrl" class="field grow" placeholder="Paste a video or audio URL"><button class="btn primary" onclick="startFromLanding()">Transcribe</button></div>
+    <h2>Transcribe from a supported source</h2>
+    <p class="muted">Use public media links from Vimeo, Dailymotion, TikTok, Instagram, Facebook, X, Reddit, Twitch, Rumble, PeerTube, SoundCloud or Internet Archive. YouTube is not supported. Private, login-only or DRM-protected media may not be available.</p>
+    <div class="row mobilecol" style="margin-top:16px"><input id="landingUrl" class="field grow" placeholder="Paste a supported video or audio URL"><button class="btn primary" onclick="startFromLanding()">Transcribe link</button></div>
+    <div style="height:1px;background:var(--line);margin:18px 0"></div>
+    <label class="small" for="landingFile">Or upload an audio/video file directly</label>
+    <div class="row mobilecol" style="margin-top:8px"><input id="landingFile" type="file" class="field grow" accept="audio/*,video/*,.mp3,.wav,.m4a,.aac,.flac,.ogg,.opus,.mp4,.mov,.mkv,.webm,.avi,.m4v,.mpeg,.mpg,.3gp"><button class="btn" onclick="startUploadFromLanding()">Upload & transcribe</button></div>
+    <p id="landingMessage" class="small" role="status" aria-live="polite">Sign in to submit. Once accepted, processing continues if you disconnect.</p>
   </div>
   <div class="grid">
     <div class="glass panel"><div class="eyebrow">Persistent jobs</div><h2>Disconnect without losing progress</h2><p class="muted">Every task receives a job ID and is stored in the database. Log in later and reconnect to it.</p></div>
@@ -2094,10 +2116,11 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
   </nav>
 
   <section id="tab-transcribe" class="glass panel">
-    <h2>New transcription</h2><p class="muted">Submit a URL or upload a media file. You can leave this page immediately after the server accepts the job.</p>
-    <label class="small">Video or audio URL</label><div class="row mobilecol" style="margin-top:7px"><input id="videoUrl" class="field grow" placeholder="https://…"><button class="btn primary" onclick="submitUrl()">Start job</button></div>
+    <h2>New transcription</h2><p class="muted">Use an accessible public link from Vimeo, Dailymotion, TikTok, Instagram, Facebook, X, Reddit, Twitch, Rumble, PeerTube, SoundCloud or Internet Archive. YouTube is not supported. Private, login-only or DRM-protected media may not work.</p>
+    <label class="small">Supported video or audio URL</label><div class="row mobilecol" style="margin-top:7px"><input id="videoUrl" class="field grow" placeholder="Paste a public media URL (not YouTube)"><button class="btn primary" onclick="submitUrl()">Start job</button></div>
     <div style="height:1px;background:var(--line);margin:22px 0"></div>
-    <label class="small">Or upload a media file</label><div class="row mobilecol" style="margin-top:7px"><input id="mediaFile" type="file" class="field grow" accept="audio/*,video/*"><button class="btn" onclick="submitUpload()">Upload & transcribe</button></div>
+    <label class="small" for="mediaFile">Upload video or audio directly</label><div class="row mobilecol" style="margin-top:7px"><input id="mediaFile" type="file" class="field grow" accept="audio/*,video/*,.mp3,.wav,.m4a,.aac,.flac,.ogg,.opus,.mp4,.mov,.mkv,.webm,.avi,.m4v,.mpeg,.mpg,.3gp"><button class="btn" onclick="submitUpload()">Upload & transcribe</button></div>
+    <p class="small">Private, login-only and DRM-protected sources may not be accessible. Upload media you have permission to process.</p>
     <p id="submitMessage" class="small" style="margin-top:12px"></p>
   </section>
 
@@ -2186,9 +2209,10 @@ async function logout(){try{await api('/api/auth/logout',{method:'POST'});}catch
 async function loadWorkspace(){try{const me=await api('/api/auth/me');currentUser=me.user;$('landing').classList.add('hidden');$('dashboard').classList.remove('hidden');$('topActions').classList.add('hidden');$('userLine').textContent='Signed in as '+currentUser.email;$('accountEmail').value=currentUser.email;$('endpointInfo').textContent=`REST base: ${location.origin}/v1\nMCP endpoint: ${location.origin}/mcp/\nAuthentication: X-API-Key: vh_live_… or Authorization: Bearer vh_live_…\nSubmit: POST /v1/jobs  { "url": "https://…" }\nPoll: GET /v1/jobs/{job_id}\nLong poll: GET /v1/jobs/{job_id}/wait?after_progress=…&timeout=20\nUsage: GET /v1/usage`;await Promise.all([loadUsage(),loadJobs(),loadKeys()]);if(pollTimer)clearInterval(pollTimer);pollTimer=setInterval(()=>{if(token)refreshActiveJobs();},2800);checkPaystackReturn();}catch(e){token='';localStorage.removeItem('vh_token');$('landing').classList.remove('hidden');$('dashboard').classList.add('hidden');$('topActions').classList.remove('hidden');}}
 function switchTab(name){activeTab=name;document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));['transcribe','jobs','account','developer','billing'].forEach(n=>$('tab-'+n).classList.toggle('hidden',n!==name));if(name==='jobs')loadJobs();}
 async function loadUsage(){try{const u=await api('/api/billing/usage');$('usageCount').textContent=`${u.used} / ${u.limit}`;$('usageBar').style.width=u.percent+'%';$('usageHint').textContent=`${u.remaining} jobs available · ${u.reserved} queued or processing · ${u.minutes_processed} media minutes processed this month`;$('planName').textContent=u.plan.toUpperCase();$('planLimits').textContent=`${u.max_minutes_per_job} min max per job · ${u.job_slots} queued/running job slots · ${u.api_key_limit} API keys`;}catch(e){notify('submitMessage',e.message,'error');}}
-async function startFromLanding(){const url=$('landingUrl').value.trim();if(!url)return;if(!token){showAuth('signup');$('authMessage').textContent='Create an account to submit this job. Your task will continue on the server.';return;}await loadWorkspace();$('videoUrl').value=url;switchTab('transcribe');await submitUrl();}
+async function startFromLanding(){const url=$('landingUrl').value.trim();if(!url)return notify('landingMessage','Paste a supported public media URL first.','error');if(!token){showAuth('signup');$('authMessage').textContent='Create an account to submit this job. Your task will continue on the server.';return;}await loadWorkspace();$('videoUrl').value=url;switchTab('transcribe');await submitUrl();}
+async function startUploadFromLanding(){const file=$('landingFile').files[0];if(!file)return notify('landingMessage','Choose a video or audio file first.','error');if(!token){showAuth('signup');$('authMessage').textContent='Create an account to upload and transcribe this file. Your selected file will remain on this page while you sign in.';return;}await loadWorkspace();switchTab('transcribe');await submitUpload(file);}
 async function submitUrl(){const url=$('videoUrl').value.trim();if(!url)return notify('submitMessage','Paste a URL first.','error');$('submitMessage').textContent='Submitting job…';try{const data=await api('/api/transcribe/url',{method:'POST',body:JSON.stringify({url})});notify('submitMessage',`Accepted · Job ID ${data.job_id}. You can close this page; the server will keep processing.`,'success');switchTab('jobs');await loadJobs();await loadUsage();}catch(e){notify('submitMessage',e.message,'error');}}
-async function submitUpload(){const file=$('mediaFile').files[0];if(!file)return notify('submitMessage','Choose an audio or video file.','error');const body=new FormData();body.append('file',file);notify('submitMessage','Uploading media…');try{const data=await api('/api/transcribe/upload',{method:'POST',body});notify('submitMessage',`Upload accepted · Job ID ${data.job_id}. Processing continues after you disconnect.`,'success');switchTab('jobs');await loadJobs();await loadUsage();}catch(e){notify('submitMessage',e.message,'error');}}
+async function submitUpload(sourceFile){const file=sourceFile||$('mediaFile').files[0];if(!file)return notify('submitMessage','Choose an audio or video file.','error');const body=new FormData();body.append('file',file);notify('submitMessage','Uploading media…');try{const data=await api('/api/transcribe/upload',{method:'POST',body});notify('submitMessage',`Upload accepted · Job ID ${data.job_id}. Processing continues after you disconnect.`,'success');switchTab('jobs');await loadJobs();await loadUsage();}catch(e){notify('submitMessage',e.message,'error');}}
 function renderJob(j){const terminal=['completed','failed','cancelled'].includes(j.status);const progress=Number(j.progress||0).toFixed(1);const title=esc(j.url||j.filename||'Media job');const text=j.transcript?'<button class="btn transcript-trigger" type="button" onclick="openTranscript(\''+esc(j.id)+'\')"><i class="ph ph-text-align-left" aria-hidden="true"></i><span>View full transcript</span></button>':'';const segs=(j.segments||[]).slice(0,5).map(s=>'<div class="small">'+Number(s.start).toFixed(1)+'s–'+Number(s.end).toFixed(1)+'s · '+esc(s.text)+'</div>').join('');const actions=terminal?'<button class="btn danger" onclick="deleteJob(\''+esc(j.id)+'\')">Delete job</button>':(j.cancel_requested?'<button class="btn" disabled>Cancellation requested</button>':'<button class="btn danger" onclick="cancelJob(\''+esc(j.id)+'\')">Cancel job</button>');return '<article class="job" data-id="'+esc(j.id)+'"><div class="jobhead"><div class="grow"><b>'+title+'</b><div class="small">'+esc(j.progress_message||j.stage||'')+'</div></div><span class="pill status">'+esc(j.status)+(j.cancel_requested?' · cancelling':'')+' · '+progress+'%</span></div><div class="bar" style="margin-top:12px"><i style="width:'+progress+'%"></i></div><div class="row job-actions"><button class="btn" onclick="reconnectJob(\''+esc(j.id)+'\')">Refresh status</button>'+actions+'</div>'+(j.error?'<p class="error small">'+esc(j.error)+'</p>':'')+segs+text+'</article>';}
 function openTranscript(jobId){const job=lastJobs.find(item=>item.id===jobId);if(!job||typeof job.transcript!=='string'||!job.transcript)return;transcriptReturnFocus=document.activeElement;$('transcriptHeading').textContent='Full transcript';$('transcriptMeta').textContent=job.url||job.filename||'Completed media';$('transcriptContent').textContent=job.transcript;const modal=$('transcriptModal');modal.classList.remove('hidden');modal.setAttribute('aria-hidden','false');document.body.classList.add('transcript-open');$('closeTranscriptButton').focus();}
 function closeTranscript(){const modal=$('transcriptModal');if(modal.classList.contains('hidden'))return;modal.classList.add('hidden');modal.setAttribute('aria-hidden','true');document.body.classList.remove('transcript-open');if(transcriptReturnFocus&&document.contains(transcriptReturnFocus))transcriptReturnFocus.focus();transcriptReturnFocus=null;}
