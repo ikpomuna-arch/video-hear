@@ -27,6 +27,33 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Validate embedded Python and frontend JavaScript
+        shell: bash
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+
+          source = Path("Dockerfile").read_text()
+          server = re.search(
+              r"RUN cat > /app/server.py <<'SERVER_PY_EOF'\n(.*?)\nSERVER_PY_EOF",
+              source, re.S,
+          )
+          page = re.search(
+              r"RUN cat > /app/static/index.html <<'INDEX_HTML_EOF'\n(.*?)\nINDEX_HTML_EOF",
+              source, re.S,
+          )
+          if not server or not page:
+              raise SystemExit("Could not extract embedded application sources.")
+          compile(server.group(1), "server.py", "exec")
+          script = re.search(r"<script>\s*(.*?)\s*</script>", page.group(1), re.S)
+          if not script:
+              raise SystemExit("Frontend JavaScript block is missing.")
+          Path("/tmp/video-hear-frontend.js").write_text(script.group(1))
+          print("Embedded Python syntax passed.")
+          PY
+          node --check /tmp/video-hear-frontend.js
+
       - name: Install Modal
         run: python -m pip install --upgrade modal
 
