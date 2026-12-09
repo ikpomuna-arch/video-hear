@@ -17,7 +17,7 @@ ENV PYTHONUNBUFFERED=1 \
     ALLOW_DEMO_BILLING=false
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg ca-certificates curl \
+    ffmpeg ca-certificates curl fonts-inter \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -39,7 +39,11 @@ RUN pip install --no-cache-dir \
     "bcrypt>=4.1" \
     "stripe>=8"
 
-RUN mkdir -p /app/static
+RUN mkdir -p /app/static/fonts \
+    && cp /usr/share/fonts/opentype/inter/Inter-Regular.otf /app/static/fonts/inter-regular.otf \
+    && cp /usr/share/fonts/opentype/inter/Inter-Medium.otf /app/static/fonts/inter-medium.otf \
+    && cp /usr/share/fonts/opentype/inter/Inter-SemiBold.otf /app/static/fonts/inter-semibold.otf \
+    && cp /usr/share/fonts/opentype/inter/Inter-Bold.otf /app/static/fonts/inter-bold.otf
 
 RUN cat > /app/server.py <<'SERVER_PY_EOF'
 import os
@@ -69,6 +73,7 @@ import requests
 from fastapi import FastAPI, Request, Response, UploadFile, File, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from fastmcp import FastMCP
 
@@ -223,6 +228,8 @@ def init_db():
         "paystack_subscription_code": "TEXT",
         "paystack_email_token": "TEXT",
         "cancel_at_period_end": "INTEGER DEFAULT 0",
+        "password_changed_at": "REAL",
+        "cancel_requested": "INTEGER DEFAULT 0",
     })
     ensure_columns(conn, "jobs", {
         "source_type": "TEXT DEFAULT 'url'",
@@ -530,6 +537,20 @@ def create_job(user, source_type, url=None, media_path=None, filename=None, lang
 # ---------------------------------------------------------------------------
 # Job state, progress and serialization
 # ---------------------------------------------------------------------------
+class JobCancelled(Exception):
+    """Raised inside a worker when a user asks to stop a job."""
+
+
+def check_job_cancelled(job_id):
+    conn = get_db()
+    row = conn.execute(
+        "SELECT status,cancel_requested FROM jobs WHERE id=?", (job_id,)
+    ).fetchone()
+    conn.close()
+    if not row or row["status"] == "cancelled" or int(row["cancel_requested"] or 0):
+        raise JobCancelled("This job was cancelled by the user.")
+
+
 def update_job(job_id, **fields):
     allowed = {
         "status", "url", "filename", "transcript", "language", "duration",
@@ -552,13 +573,16 @@ def update_job(job_id, **fields):
 
 def set_progress(job_id, progress, stage=None, message=None, status=None):
     conn = get_db()
-    row = conn.execute("SELECT progress,status FROM jobs WHERE id=?", (job_id,)).fetchone()
+    row = conn.execute("SELECT progress,status,cancel_requested FROM jobs WHERE id=?", (job_id,)).fetchone()
     if not row:
         conn.close()
         return
     if row["status"] in TERMINAL_STATUSES:
         conn.close()
         return
+    if int(row["cancel_requested"] or 0):
+        conn.close()
+        raise JobCancelled("This job was cancelled by the user.")
     now = time.time()
     saved = float(row["progress"] or 0)
     touched_row = conn.execute("SELECT progress_updated_at FROM jobs WHERE id=?", (job_id,)).fetchone()
@@ -597,7 +621,8 @@ def job_payload(row):
         base = min(99.9, base + max(0, time.time() - touched) * 0.1)
     d["progress"] = 100.0 if status == "completed" else round(min(99.9, base), 1)
     d["job_id"] = d.get("id")
-    d["progress_is_estimated"] = status not in TERMINAL_STATUSES and status != "queued"
+    d["cancel_requested"] = bool(d.get("cancel_requested") or 0)
+    d["progress_is_estimated" = status not in TERMINAL_STATUSES and status != "queued"
     d["poll_after_ms"] = 2500 if status not in TERMINAL_STATUSES else None
     for private_field in ("worker_id", "user_id", "media_path", "password_hash", "reserved_seconds", "max_duration_seconds", "attempts"):
         d.pop(private_field, None)
@@ -637,12 +662,19 @@ def claim_next_job():
 def recover_interrupted_jobs():
     conn = get_db()
     rows = conn.execute(
-        f"SELECT id,attempts FROM jobs WHERE status IN ({','.join('?' for _ in ACTIVE_STATUSES)})",
+        f"SELECT id,attempts,cancel_requested FROM jobs WHERE status IN ({','.join('?' for _ in ACTIVE_STATUSES)})",
         ACTIVE_STATUSES,
     ).fetchall()
     max_attempts = int(os.getenv("JOB_MAX_ATTEMPTS", "3"))
     for row in rows:
-        if int(row["attempts"] or 0) < max_attempts:
+        if int(row["cancel_requested"] or 0):
+            conn.execute("""
+                UPDATE jobs SET status='cancelled',stage='cancelled',
+                    progress_message='Cancelled by user',
+                    completed_at=?,updated_at=?,reserved_seconds=0,worker_id=NULL
+                WHERE id=?
+            """, (time.time(), time.time(), row["id"]))
+        elif int(row["attempts"] or 0) < max_attempts:
             conn.execute("""
                 UPDATE jobs SET status='queued',stage='queued',
                     progress_message='Requeued after service restart',
@@ -697,6 +729,7 @@ def download_video(url, job_id, plan):
     output_template = str(job_dir / "source.%(ext)s")
 
     def progress_hook(info):
+        check_job_cancelled(job_id)
         if info.get("status") == "downloading":
             total = info.get("total_bytes") or info.get("total_bytes_estimate") or 0
             downloaded = info.get("downloaded_bytes") or 0
@@ -743,12 +776,31 @@ def extract_audio(source_path, job_id):
     audio_path = JOBS_DIR / job_id / "audio.wav"
     audio_path.parent.mkdir(parents=True, exist_ok=True)
     set_progress(job_id, 20, "extracting_audio", "Extracting audio track", "extracting_audio")
-    result = subprocess.run(
-        ["ffmpeg", "-nostdin", "-y", "-i", str(source_path), "-vn", "-ac", "1", "-ar", "16000", str(audio_path)],
-        capture_output=True, text=True, timeout=1800,
-    )
-    if result.returncode != 0 or not audio_path.exists():
-        raise RuntimeError("Audio extraction failed: " + (result.stderr or "unknown ffmpeg error")[-500:])
+    command = [
+        "ffmpeg", "-nostdin", "-y", "-i", str(source_path),
+        "-vn", "-ac", "1", "-ar", "16000", str(audio_path),
+    ]
+    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    deadline = time.time() + 1800
+    while process.poll() is None:
+        try:
+            check_job_cancelled(job_id)
+        except JobCancelled:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+            raise
+        if time.time() >= deadline:
+            process.kill()
+            process.wait(timeout=5)
+            raise RuntimeError("Audio extraction timed out.")
+        time.sleep(0.35)
+    stderr = process.communicate()[1] or ""
+    if process.returncode != 0 or not audio_path.exists():
+        raise RuntimeError("Audio extraction failed: " + (stderr or "unknown ffmpeg error")[-500:])
     return audio_path
 
 
@@ -848,6 +900,7 @@ def process_job(job_id):
     user = get_user_by_id(job["user_id"])
     plan = PLANS[user_plan(user or {})]
     try:
+        check_job_cancelled(job_id)
         set_progress(job_id, max(2, float(job.get("progress") or 0)), "downloading", "Preparing media", "downloading")
         if job["source_type"] == "url":
             source = download_video(validate_media_url(job["url"]), job_id, plan)
@@ -855,6 +908,7 @@ def process_job(job_id):
             source = Path(job["media_path"] or "")
             if not source.is_file():
                 raise RuntimeError("Uploaded media is no longer available. Please upload it again.")
+        check_job_cancelled(job_id)
         set_progress(job_id, 19, "extracting_audio", "Extracting audio track", "extracting_audio")
         audio = extract_audio(source, job_id)
         duration = media_duration(audio)
@@ -864,11 +918,14 @@ def process_job(job_id):
         if duration > max_seconds:
             raise RuntimeError(f"Media is {duration/60:.1f} minutes; this plan allows up to {max_seconds/60:.0f} minutes per job.")
         reserve_duration(job_id, duration)
+        check_job_cancelled(job_id)
         result = transcribe_audio(audio, job_id, job.get("language_requested"), duration)
+        check_job_cancelled(job_id)
         sounds = []
         if int(job.get("include_sound_events", 1)):
             set_progress(job_id, 90, "analyzing_sounds", "Analysing pauses and audio energy", "analyzing_sounds")
             sounds = analyze_sounds(audio, result["segments"], duration)
+        check_job_cancelled(job_id)
         timeline = sorted(result["segments"] + sounds, key=lambda x: x["start"])
         speech_seconds = sum(max(0, x["end"] - x["start"]) for x in result["segments"])
         stats = {
@@ -882,6 +939,7 @@ def process_job(job_id):
         summary = f"Heard {len(result['segments'])} speech segments in {result['language']}."
         if sounds:
             summary += f" Returned {len(sounds)} estimated non-speech sound intervals."
+        check_job_cancelled(job_id)
         update_job(
             job_id, status="completed", stage="completed", progress=100.0,
             progress_message="Completed", progress_updated_at=time.time(),
@@ -893,6 +951,14 @@ def process_job(job_id):
             worker_id=None,
         )
         log.info("Job %s completed (%.1f seconds).", job_id, duration)
+    except JobCancelled:
+        update_job(
+            job_id, status="cancelled", stage="cancelled",
+            progress_message="Cancelled by user", error=None,
+            completed_at=time.time(), heartbeat_at=time.time(),
+            reserved_seconds=0, worker_id=None,
+        )
+        log.info("Job %s cancelled by user.", job_id)
     except Exception as exc:
         log.exception("Job %s failed", job_id)
         latest = get_owned_job(job["user_id"], job_id)
@@ -1174,6 +1240,11 @@ class UrlJobRequest(BaseModel):
     include_sound_events: bool = True
 
 
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
+
+
 class KeyRequest(BaseModel):
     name: str = Field(default="Default Key", max_length=80)
 
@@ -1263,6 +1334,9 @@ def root():
     return FileResponse("/app/static/index.html")
 
 
+app.mount("/assets/fonts", StaticFiles(directory="/app/static/fonts"), name="font-assets")
+
+
 @app.get("/health")
 def health():
     conn = get_db()
@@ -1334,6 +1408,37 @@ def logout(response: Response):
 @app.get("/api/auth/me")
 async def me(user=Depends(get_current_user)):
     return {"user": user_public(user), "usage": usage_snapshot(user["id"])}
+
+
+@app.post("/api/auth/password")
+async def change_password(req: ChangePasswordRequest, request: Request, response: Response,
+                          user=Depends(get_current_user)):
+    auth = request.headers.get("Authorization", "")
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else request.cookies.get("vh_token", "")
+    if not token or token.startswith("vh_live_"):
+        raise HTTPException(403, "Password changes require an account session. Sign in with your email and password.")
+    try:
+        claims = decode_token(token)
+    except Exception:
+        raise HTTPException(401, "Your session has expired. Sign in again.")
+    if claims.get("sub") != user["id"]:
+        raise HTTPException(403, "The account session does not match.")
+    if not verify_password(req.current_password, user["password_hash"]):
+        raise HTTPException(400, "Your current password is incorrect.")
+    if len(req.new_password) < 8:
+        raise HTTPException(400, "The new password must contain at least 8 characters.")
+    if verify_password(req.new_password, user["password_hash"]):
+        raise HTTPException(400, "Choose a password different from your current password.")
+    conn = get_db()
+    conn.execute("UPDATE users SET password_hash=?,password_changed_at=? WHERE id=?",
+                 (hash_password(req.new_password), time.time(), user["id"]))
+    conn.commit()
+    conn.close()
+    updated = get_user_by_id(user["id"])
+    new_token = make_token(updated)
+    response.set_cookie("vh_token", new_token, httponly=True, secure=True, samesite="lax",
+                        max_age=JWT_DAYS * 86400, path="/")
+    return {"ok": True, "token": new_token, "message": "Password updated successfully."}
 
 
 @app.get("/api/keys")
@@ -1690,6 +1795,30 @@ async def list_jobs(user=Depends(get_current_user)):
     return {"jobs": [job_payload(row) for row in rows]}
 
 
+@app.delete("/api/jobs/history")
+async def delete_job_history(user=Depends(get_current_user)):
+    conn = get_db()
+    conn.execute("BEGIN IMMEDIATE")
+    rows = conn.execute(
+        "SELECT id FROM jobs WHERE user_id=? AND status IN ('completed','failed','cancelled')",
+        (user["id"],),
+    ).fetchall()
+    job_ids = [row["id"] for row in rows]
+    if job_ids:
+        conn.executemany("DELETE FROM jobs WHERE id=? AND user_id=?",
+                         [(job_id, user["id"]) for job_id in job_ids])
+    active_count = conn.execute(
+        f"SELECT COUNT(*) n FROM jobs WHERE user_id=? AND status IN ({','.join('?' for _ in ACTIVE_STATUSES)})",
+        (user["id"], *ACTIVE_STATUSES),
+    ).fetchone()["n"]
+    conn.commit()
+    conn.close()
+    import shutil
+    for job_id in job_ids:
+        shutil.rmtree(JOBS_DIR / job_id, ignore_errors=True)
+    return {"ok": True, "deleted": len(job_ids), "active_preserved": int(active_count)}
+
+
 @app.get("/api/jobs/{job_id}")
 @app.get("/v1/jobs/{job_id}")
 @app.get("/api/developer/jobs/{job_id}")
@@ -1723,22 +1852,61 @@ async def wait_for_job_update(
     return job_payload(row)
 
 
+@app.delete("/api/jobs/{job_id}")
+async def delete_job(job_id: str, user=Depends(get_current_user)):
+    conn = get_db()
+    row = conn.execute("SELECT status FROM jobs WHERE id=? AND user_id=?",
+                       (job_id, user["id"])).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(404, "Job not found.")
+    if row["status"] not in TERMINAL_STATUSES:
+        conn.close()
+        raise HTTPException(409, "Cancel this job first. It can be deleted after processing has stopped.")
+    conn.execute("DELETE FROM jobs WHERE id=? AND user_id=?", (job_id, user["id"]))
+    conn.commit()
+    conn.close()
+    import shutil
+    shutil.rmtree(JOBS_DIR / job_id, ignore_errors=True)
+    return {"ok": True, "deleted": job_id}
+
+
 @app.post("/api/jobs/{job_id}/cancel")
 @app.post("/v1/jobs/{job_id}/cancel")
-async def cancel_queued_job(job_id: str, user=Depends(get_current_user)):
+async def cancel_job(job_id: str, user=Depends(get_current_user)):
     conn = get_db()
-    cursor = conn.execute(
-        "UPDATE jobs SET status='cancelled',stage='cancelled',progress_message='Cancelled by user',"
-        "completed_at=?,reserved_seconds=0,updated_at=? "
-        "WHERE id=? AND user_id=? AND status='queued'",
-        (time.time(), time.time(), job_id, user["id"]),
-    )
+    conn.execute("BEGIN IMMEDIATE")
+    row = conn.execute("SELECT status,cancel_requested FROM jobs WHERE id=? AND user_id=?",
+                       (job_id, user["id"])).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(404, "Job not found.")
+    if row["status"] in TERMINAL_STATUSES:
+        conn.close()
+        raise HTTPException(409, "This job has already finished.")
+    now = time.time()
+    if row["status"] == "queued":
+        conn.execute(
+            "UPDATE jobs SET status='cancelled',stage='cancelled',cancel_requested=0,"
+            "progress_message='Cancelled by user',completed_at=?,reserved_seconds=0,updated_at=? "
+            "WHERE id=? AND user_id=? AND status='queued'",
+            (now, now, job_id, user["id"]),
+        )
+        status = "cancelled"
+    elif row["status"] in ACTIVE_STATUSES:
+        conn.execute(
+            "UPDATE jobs SET cancel_requested=1,progress_message='Cancellation requested; stopping the worker safely',"
+            "updated_at=? WHERE id=? AND user_id=?",
+            (now, job_id, user["id"]),
+        )
+        status = "cancellation_requested"
+    else:
+        conn.rollback()
+        conn.close()
+        raise HTTPException(409, "This job cannot be cancelled in its current state.")
     conn.commit()
-    changed = cursor.rowcount
     conn.close()
-    if not changed:
-        raise HTTPException(409, "Only queued jobs can be cancelled. A running job is already being processed.")
-    return {"ok": True, "status": "cancelled"}
+    return {"ok": True, "status": status}
 
 
 @app.get("/api/developer/usage")
@@ -1812,22 +1980,27 @@ RUN cat > /app/static/index.html <<'INDEX_HTML_EOF'
 <title>Video Hear — Hear Everything</title>
 <meta name="description" content="Transcribe video and audio with persistent jobs, API and MCP access.">
 <style>
+@font-face{font-family:"Video Hear Inter";src:url("/assets/fonts/inter-regular.otf") format("opentype");font-style:normal;font-weight:400;font-display:swap}
+@font-face{font-family:"Video Hear Inter";src:url("/assets/fonts/inter-medium.otf") format("opentype");font-style:normal;font-weight:500;font-display:swap}
+@font-face{font-family:"Video Hear Inter";src:url("/assets/fonts/inter-semibold.otf") format("opentype");font-style:normal;font-weight:600;font-display:swap}
+@font-face{font-family:"Video Hear Inter";src:url("/assets/fonts/inter-bold.otf") format("opentype");font-style:normal;font-weight:700 900;font-display:swap}
 :root{color-scheme:dark;--bg:#050505;--panel:rgba(255,255,255,.055);--line:rgba(255,255,255,.12);--muted:#a1a1aa;--white:#fff}
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% -15%,#292929 0,#111 34%,#050505 72%);color:var(--white);font:15px/1.55 Inter,ui-sans-serif,system-ui,sans-serif;min-height:100vh}
-button,input,select{font:inherit}button{cursor:pointer}a{color:#fff}
-.wrap{width:min(1120px,calc(100% - 34px));margin:0 auto}.top{height:76px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line)}
-.brand{display:flex;align-items:center;gap:11px;font-weight:850;letter-spacing:.15em;font-size:14px}.brandmark{width:34px;height:34px;border:1px solid #fff;border-radius:11px;display:grid;place-items:center;background:linear-gradient(145deg,#fff,#777);color:#050505;font-weight:900}
-.actions{display:flex;gap:10px}.btn{border:1px solid var(--line);background:rgba(255,255,255,.07);color:#fff;padding:11px 16px;border-radius:999px;font-weight:700}.btn.primary{background:#fff;color:#050505;border-color:#fff}.btn:disabled{opacity:.5;cursor:wait}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%;text-size-adjust:100%;scroll-behavior:smooth}body{margin:0;overflow-x:hidden;background:radial-gradient(ellipse at 50% -15%,#292929 0,#111 34%,#050505 72%);color:var(--white);font-family:"Video Hear Inter",Inter,sans-serif;font-size:15px;line-height:1.55;min-height:100vh}
+button,input,select,textarea{font:inherit}button{cursor:pointer;min-height:44px}a{color:#fff}
+.wrap{width:min(1120px,calc(100% - 34px));margin:0 auto}.top{min-height:76px;display:flex;align-items:center;justify-content:space-between;gap:14px;border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:11px;font-weight:800;letter-spacing:.15em;font-size:14px;white-space:nowrap}.brandmark{width:34px;height:34px;flex:0 0 34px;border:1px solid #fff;border-radius:11px;display:grid;place-items:center;background:linear-gradient(145deg,#fff,#777);color:#050505;font-weight:900}
+.actions{display:flex;gap:10px;flex-wrap:wrap}.btn{border:1px solid var(--line);background:rgba(255,255,255,.07);color:#fff;padding:11px 16px;border-radius:999px;font-weight:700;white-space:normal}.btn.primary{background:#fff;color:#050505;border-color:#fff}.btn.danger{border-color:rgba(255,125,125,.38);color:#ffc0c0;background:rgba(255,80,80,.08)}.btn:disabled{opacity:.5;cursor:wait}
 .hero{padding:70px 0 44px;text-align:center}.eyebrow{font-size:11px;letter-spacing:.24em;color:#bbb;font-weight:800;text-transform:uppercase}.hero h1{font-size:clamp(36px,7vw,68px);letter-spacing:-.055em;line-height:1.02;margin:17px auto;max-width:850px}.hero p{color:#aaa;max-width:650px;margin:0 auto;font-size:17px}
 .glass{background:linear-gradient(145deg,rgba(255,255,255,.085),rgba(255,255,255,.025));border:1px solid var(--line);border-radius:23px;box-shadow:0 25px 65px rgba(0,0,0,.3);backdrop-filter:blur(20px)}
-.panel{padding:24px;margin:20px 0}.panel h2{margin:0 0 5px;font-size:20px;letter-spacing:-.03em}.muted{color:var(--muted)}.small{font-size:12px;color:var(--muted)}
-.field{width:100%;background:#080808;border:1px solid #333;color:white;padding:14px 15px;border-radius:13px;outline:none}.field:focus{border-color:#aaa}.row{display:flex;gap:12px;align-items:center}.row>*{min-width:0}.grow{flex:1}
-.tabs{display:flex;gap:8px;flex-wrap:wrap;margin:22px 0}.tab{padding:10px 15px;border-radius:999px;border:1px solid var(--line);color:#ccc;background:transparent}.tab.active{background:#fff;color:#050505;border-color:#fff}
-.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.stat{padding:18px;border:1px solid var(--line);border-radius:17px;background:rgba(0,0,0,.28)}.stat strong{display:block;font-size:25px;letter-spacing:-.04em}.bar{height:8px;border-radius:99px;background:#333;overflow:hidden}.bar>i{display:block;height:100%;width:0;background:#fff;border-radius:99px;transition:width .35s ease}
-.job{border:1px solid var(--line);background:rgba(0,0,0,.28);border-radius:17px;padding:17px;margin-top:12px}.jobhead{display:flex;justify-content:space-between;gap:10px}.status{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.07em;color:#ddd}.pill{border:1px solid var(--line);border-radius:99px;padding:5px 9px;white-space:nowrap}.transcript{white-space:pre-wrap;max-height:320px;overflow:auto;color:#ddd;font-size:13px;margin-top:13px}
-.plan{padding:19px;border:1px solid var(--line);border-radius:18px;background:#090909}.price{font-size:28px;font-weight:850;letter-spacing:-.05em;margin:8px 0}.modal{position:fixed;inset:0;background:rgba(0,0,0,.8);backdrop-filter:blur(12px);display:grid;place-items:center;padding:20px;z-index:5}.modalbox{width:min(430px,100%);padding:24px}.hidden{display:none!important}.error{color:#ff9f9f}.success{color:#c9f7d2}.code{font:12px ui-monospace,SFMono-Regular,monospace;overflow-wrap:anywhere;background:#080808;border:1px solid #333;border-radius:12px;padding:12px}
+.panel{min-width:0;padding:24px;margin:20px 0}.panel h2{margin:0 0 5px;font-size:20px;letter-spacing:-.03em}.muted{color:var(--muted)}.small{font-size:12px;color:var(--muted)}
+.field{display:block;width:100%;min-width:0;min-height:48px;background:#080808;border:1px solid #333;color:white;padding:14px 15px;border-radius:13px;outline:none}.field:focus{border-color:#aaa}.row{display:flex;gap:12px;align-items:center;min-width:0}.row>*{min-width:0}.grow{flex:1}
+.tabs{display:flex;gap:8px;flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-x:contain;margin:22px 0;padding:2px 0 8px;scrollbar-width:thin}.tab{flex:0 0 auto;padding:10px 15px;border-radius:999px;border:1px solid var(--line);color:#ccc;background:transparent;white-space:nowrap}.tab.active{background:#fff;color:#050505;border-color:#fff}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.stat{min-width:0;padding:18px;border:1px solid var(--line);border-radius:17px;background:rgba(0,0,0,.28)}.stat strong{display:block;font-size:25px;letter-spacing:-.04em;overflow-wrap:anywhere}.bar{height:8px;border-radius:99px;background:#333;overflow:hidden}.bar>i{display:block;height:100%;width:0;background:#fff;border-radius:99px;transition:width .35s ease}
+.job{min-width:0;border:1px solid var(--line);background:rgba(0,0,0,.28);border-radius:17px;padding:17px;margin-top:12px}.jobhead{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}.jobhead .grow{overflow-wrap:anywhere}.job-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.status{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.07em;color:#ddd}.pill{border:1px solid var(--line);border-radius:99px;padding:5px 9px;white-space:normal;overflow-wrap:anywhere}.transcript{white-space:pre-wrap;max-height:320px;overflow:auto;color:#ddd;font-size:13px;margin-top:13px}
+.plan{min-width:0;padding:19px;border:1px solid var(--line);border-radius:18px;background:#090909}.price{font-size:28px;font-weight:800;letter-spacing:-.05em;margin:8px 0}.modal{position:fixed;inset:0;background:rgba(0,0,0,.8);backdrop-filter:blur(12px);display:grid;place-items:center;overflow-y:auto;padding:max(12px,env(safe-area-inset-top)) 12px max(12px,env(safe-area-inset-bottom));z-index:5}.modalbox{width:min(430px,100%);max-height:calc(100dvh - 24px);overflow-y:auto;padding:24px}.hidden{display:none!important}.error{color:#ff9f9f}.success{color:#c9f7d2}.code{font:12px ui-monospace,SFMono-Regular,monospace;overflow-wrap:anywhere;background:#080808;border:1px solid #333;border-radius:12px;padding:12px}
 footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
-@media(max-width:720px){.grid{grid-template-columns:1fr}.hero{padding-top:50px}.panel{padding:17px}.top{height:66px}.row.mobilecol{align-items:stretch;flex-direction:column}.row.mobilecol .btn{width:100%}}
+@media(max-width:720px){.wrap{width:min(100% - 24px,1120px)}.grid{grid-template-columns:1fr}.hero{padding-top:48px}.panel{padding:17px}.top{min-height:66px}.row.mobilecol{align-items:stretch;flex-direction:column}.row.mobilecol .btn{width:100%}.jobhead{align-items:flex-start}.stat{padding:16px}.modalbox{padding:19px}}
+@media(max-width:480px){body{font-size:14px}.wrap{width:calc(100% - 20px)}.top{gap:8px}.brand{font-size:11px;letter-spacing:.11em;gap:7px}.brandmark{width:30px;height:30px;flex-basis:30px}.actions{gap:6px}.actions .btn{padding:9px 10px;font-size:12px}.hero h1{font-size:clamp(34px,11vw,48px)}.hero p{font-size:15px}.panel{padding:15px;border-radius:18px}.tabs{margin:16px 0}.tab{padding:9px 12px;font-size:12px}.job{padding:14px}.job-actions .btn{flex:1 1 120px}.jobhead .pill{max-width:100%}.modalbox{padding:16px}}
 </style>
 </head>
 <body>
@@ -1866,6 +2039,7 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
   <nav class="tabs">
     <button class="tab active" data-tab="transcribe" onclick="switchTab('transcribe')">Transcribe</button>
     <button class="tab" data-tab="jobs" onclick="switchTab('jobs')">My jobs</button>
+    <button class="tab" data-tab="account" onclick="switchTab('account')">Account</button>
     <button class="tab" data-tab="developer" onclick="switchTab('developer')">Developer</button>
     <button class="tab" data-tab="billing" onclick="switchTab('billing')">Plans & billing</button>
   </nav>
@@ -1879,8 +2053,22 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
   </section>
 
   <section id="tab-jobs" class="glass panel hidden">
-    <div class="row"><div class="grow"><h2>My jobs</h2><p class="muted">Jobs remain here when you sign out, close the app or reconnect from another device.</p></div><button class="btn" onclick="loadJobs()">Refresh</button></div>
+    <div class="row mobilecol"><div class="grow"><h2>My jobs</h2><p class="muted">Jobs remain here when you sign out, close the app or reconnect from another device.</p></div><div class="row"><button class="btn" onclick="loadJobs()">Refresh</button><button class="btn danger" onclick="deleteHistory()">Delete history</button></div></div>
     <div id="jobsList"><p class="muted">Loading jobs…</p></div>
+  </section>
+
+  <section id="tab-account" class="glass panel hidden">
+    <h2>Account details</h2><p class="muted">Your sign-in email and password controls.</p>
+    <div class="grid" style="margin-top:16px">
+      <div><label class="small" for="accountEmail">Email address</label><input id="accountEmail" class="field" type="email" readonly aria-readonly="true"></div>
+      <div><label class="small" for="maskedPassword">Password</label><input id="maskedPassword" class="field" type="password" value="••••••••••••" readonly aria-readonly="true" autocomplete="off"><p class="small">Your existing password is hashed and cannot be viewed. You can change it below.</p></div>
+    </div>
+    <div style="height:1px;background:var(--line);margin:20px 0"></div>
+    <h2>Change password</h2>
+    <label class="small" for="currentPassword">Current password</label><input id="currentPassword" class="field" style="margin:6px 0 12px" type="password" autocomplete="current-password" placeholder="Enter current password">
+    <label class="small" for="newPassword">New password (8+ characters)</label><input id="newPassword" class="field" style="margin:6px 0 12px" type="password" autocomplete="new-password" placeholder="Enter new password">
+    <label class="small" for="confirmPassword">Confirm new password</label><input id="confirmPassword" class="field" style="margin:6px 0 12px" type="password" autocomplete="new-password" placeholder="Enter new password again">
+    <button class="btn primary" onclick="changePassword()">Update password</button><p id="accountMessage" class="small" role="status" aria-live="polite"></p>
   </section>
 
   <section id="tab-developer" class="glass panel hidden">
@@ -1930,16 +2118,20 @@ function hideAuth(){$('authModal').classList.add('hidden');}
 function toggleAuthMode(){showAuth(authMode==='signup'?'login':'signup');}
 async function submitAuth(){const email=$('authEmail').value.trim(),password=$('authPassword').value,name=$('authName').value.trim();try{const path=authMode==='signup'?'/api/auth/signup':'/api/auth/login';const data=await api(path,{method:'POST',body:JSON.stringify({email,password,name})});token=data.token;localStorage.setItem('vh_token',token);hideAuth();await loadWorkspace();}catch(e){notify('authMessage',e.message,'error');}}
 async function logout(){try{await api('/api/auth/logout',{method:'POST'});}catch(e){}localStorage.removeItem('vh_token');token='';currentUser=null;if(pollTimer)clearInterval(pollTimer);$('dashboard').classList.add('hidden');$('landing').classList.remove('hidden');$('topActions').classList.remove('hidden');}
-async function loadWorkspace(){try{const me=await api('/api/auth/me');currentUser=me.user;$('landing').classList.add('hidden');$('dashboard').classList.remove('hidden');$('topActions').classList.add('hidden');$('userLine').textContent=`Signed in as ${currentUser.email}`;$('endpointInfo').textContent=`REST base: ${location.origin}/v1\nMCP endpoint: ${location.origin}/mcp/\nAuthentication: X-API-Key: vh_live_… or Authorization: Bearer vh_live_…\nSubmit: POST /v1/jobs  { "url": "https://…" }\nPoll: GET /v1/jobs/{job_id}\nLong poll: GET /v1/jobs/{job_id}/wait?after_progress=…&timeout=20\nUsage: GET /v1/usage`;await Promise.all([loadUsage(),loadJobs(),loadKeys()]);if(pollTimer)clearInterval(pollTimer);pollTimer=setInterval(()=>{if(token)refreshActiveJobs();},2800);checkPaystackReturn();}catch(e){token='';localStorage.removeItem('vh_token');$('landing').classList.remove('hidden');$('dashboard').classList.add('hidden');$('topActions').classList.remove('hidden');}}
-function switchTab(name){activeTab=name;document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));['transcribe','jobs','developer','billing'].forEach(n=>$('tab-'+n).classList.toggle('hidden',n!==name));if(name==='jobs')loadJobs();}
+async function loadWorkspace(){try{const me=await api('/api/auth/me');currentUser=me.user;$('landing').classList.add('hidden');$('dashboard').classList.remove('hidden');$('topActions').classList.add('hidden');$('userLine').textContent='Signed in as '+currentUser.email;$('accountEmail').value=currentUser.email;$('endpointInfo').textContent=`REST base: ${location.origin}/v1\nMCP endpoint: ${location.origin}/mcp/\nAuthentication: X-API-Key: vh_live_… or Authorization: Bearer vh_live_…\nSubmit: POST /v1/jobs  { "url": "https://…" }\nPoll: GET /v1/jobs/{job_id}\nLong poll: GET /v1/jobs/{job_id}/wait?after_progress=…&timeout=20\nUsage: GET /v1/usage`;await Promise.all([loadUsage(),loadJobs(),loadKeys()]);if(pollTimer)clearInterval(pollTimer);pollTimer=setInterval(()=>{if(token)refreshActiveJobs();},2800);checkPaystackReturn();}catch(e){token='';localStorage.removeItem('vh_token');$('landing').classList.remove('hidden');$('dashboard').classList.add('hidden');$('topActions').classList.remove('hidden');}}
+function switchTab(name){activeTab=name;document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));['transcribe','jobs','account','developer','billing'].forEach(n=>$('tab-'+n).classList.toggle('hidden',n!==name));if(name==='jobs')loadJobs();}
 async function loadUsage(){try{const u=await api('/api/billing/usage');$('usageCount').textContent=`${u.used} / ${u.limit}`;$('usageBar').style.width=u.percent+'%';$('usageHint').textContent=`${u.remaining} jobs available · ${u.reserved} queued or processing · ${u.minutes_processed} media minutes processed this month`;$('planName').textContent=u.plan.toUpperCase();$('planLimits').textContent=`${u.max_minutes_per_job} min max per job · ${u.job_slots} queued/running job slots · ${u.api_key_limit} API keys`;}catch(e){notify('submitMessage',e.message,'error');}}
 async function startFromLanding(){const url=$('landingUrl').value.trim();if(!url)return;if(!token){showAuth('signup');$('authMessage').textContent='Create an account to submit this job. Your task will continue on the server.';return;}await loadWorkspace();$('videoUrl').value=url;switchTab('transcribe');await submitUrl();}
 async function submitUrl(){const url=$('videoUrl').value.trim();if(!url)return notify('submitMessage','Paste a URL first.','error');$('submitMessage').textContent='Submitting job…';try{const data=await api('/api/transcribe/url',{method:'POST',body:JSON.stringify({url})});notify('submitMessage',`Accepted · Job ID ${data.job_id}. You can close this page; the server will keep processing.`,'success');switchTab('jobs');await loadJobs();await loadUsage();}catch(e){notify('submitMessage',e.message,'error');}}
 async function submitUpload(){const file=$('mediaFile').files[0];if(!file)return notify('submitMessage','Choose an audio or video file.','error');const body=new FormData();body.append('file',file);notify('submitMessage','Uploading media…');try{const data=await api('/api/transcribe/upload',{method:'POST',body});notify('submitMessage',`Upload accepted · Job ID ${data.job_id}. Processing continues after you disconnect.`,'success');switchTab('jobs');await loadJobs();await loadUsage();}catch(e){notify('submitMessage',e.message,'error');}}
-function renderJob(j){const terminal=['completed','failed','cancelled'].includes(j.status);const progress=Number(j.progress||0).toFixed(1);const title=esc(j.url||j.filename||'Media job');const text=j.transcript?`<details class="transcript"><summary>View full transcript</summary>${esc(j.transcript)}</details>`:'';const segs=(j.segments||[]).slice(0,5).map(s=>`<div class="small">${Number(s.start).toFixed(1)}s–${Number(s.end).toFixed(1)}s · ${esc(s.text)}</div>`).join('');return `<article class="job" data-id="${esc(j.id)}"><div class="jobhead"><div class="grow"><b>${title}</b><div class="small">${esc(j.progress_message||j.stage||'')}</div></div><span class="pill status">${esc(j.status)} · ${progress}%</span></div><div class="bar" style="margin-top:12px"><i style="width:${progress}%"></i></div><div class="row" style="justify-content:space-between;margin-top:8px"><span class="small">${j.progress_is_estimated?'Estimated display progress · 100% only on success':(j.status==='completed'?'Completed successfully':'')}</span><button class="btn" onclick="reconnectJob('${esc(j.id)}')">Reconnect / refresh</button></div>${j.error?`<p class="error small">${esc(j.error)}</p>`:''}${segs}${text}</article>`;}
+function renderJob(j){const terminal=['completed','failed','cancelled'].includes(j.status);const progress=Number(j.progress||0).toFixed(1);const title=esc(j.url||j.filename||'Media job');const text=j.transcript?'<details class="transcript"><summary>View full transcript</summary>'+esc(j.transcript)+'</details>':'';const segs=(j.segments||[]).slice(0,5).map(s=>'<div class="small">'+Number(s.start).toFixed(1)+'s–'+Number(s.end).toFixed(1)+'s · '+esc(s.text)+'</div>').join('');const actions=terminal?'<button class="btn danger" onclick="deleteJob(\''+esc(j.id)+'\')">Delete job</button>':(j.cancel_requested?'<button class="btn" disabled>Cancellation requested</button>':'<button class="btn danger" onclick="cancelJob(\''+esc(j.id)+'\')">Cancel job</button>');return '<article class="job" data-id="'+esc(j.id)+'"><div class="jobhead"><div class="grow"><b>'+title+'</b><div class="small">'+esc(j.progress_message||j.stage||'')+'</div></div><span class="pill status">'+esc(j.status)+(j.cancel_requested?' · cancelling':'')+' · '+progress+'%</span></div><div class="bar" style="margin-top:12px"><i style="width:'+progress+'%"></i></div><div class="row job-actions"><button class="btn" onclick="reconnectJob(\''+esc(j.id)+'\')">Refresh status</button>'+actions+'</div>'+(j.error?'<p class="error small">'+esc(j.error)+'</p>':'')+segs+text+'</article>';}
 async function loadJobs(){try{const data=await api('/api/jobs');lastJobs=data.jobs||[];$('jobsList').innerHTML=lastJobs.length?lastJobs.map(renderJob).join(''):'<p class="muted">No jobs yet. Start a transcription above.</p>';}catch(e){$('jobsList').textContent=e.message;}}
 async function refreshActiveJobs(){try{const data=await api('/api/jobs');lastJobs=data.jobs||[];const active=lastJobs.filter(j=>!['completed','failed','cancelled'].includes(j.status));if(active.length){$('jobsList').innerHTML=lastJobs.map(renderJob).join('');}else if(activeTab==='jobs'){$('jobsList').innerHTML=lastJobs.length?lastJobs.map(renderJob).join(''):'<p class="muted">No jobs yet.</p>';}}catch(e){}}
-async function reconnectJob(id){try{const j=await api('/api/jobs/'+encodeURIComponent(id));const index=lastJobs.findIndex(x=>x.id===id);if(index>=0)lastJobs[index]=j;else lastJobs.unshift(j);$('jobsList').innerHTML=lastJobs.map(renderJob).join('');notify('submitMessage',`Reconnected to job ${id} · ${j.status} · ${Number(j.progress).toFixed(1)}%`,'success');switchTab('jobs');}catch(e){notify('submitMessage',e.message,'error');}}
+async function reconnectJob(id){try{const j=await api('/api/jobs/'+encodeURIComponent(id));const index=lastJobs.findIndex(x=>x.id===id);if(index>=0)lastJobs[index]=j;else lastJobs.unshift(j);$('jobsList').innerHTML=lastJobs.map(renderJob).join('');notify('submitMessage','Reconnected to job '+id+' · '+j.status+' · '+Number(j.progress).toFixed(1)+'%','success');switchTab('jobs');}catch(e){notify('submitMessage',e.message,'error');}}
+async function cancelJob(id){if(!confirm('Cancel this transcription job? A running job will stop at the next safe processing checkpoint.'))return;try{const d=await api('/api/jobs/'+encodeURIComponent(id)+'/cancel',{method:'POST'});notify('submitMessage',d.status==='cancelled'?'Job cancelled.':'Cancellation requested. The worker is stopping safely.','success');await loadJobs();await loadUsage();}catch(e){notify('submitMessage',e.message,'error');}}
+async function deleteJob(id){if(!confirm('Permanently delete this job and its stored media/transcript?'))return;try{await api('/api/jobs/'+encodeURIComponent(id),{method:'DELETE'});notify('submitMessage','Job deleted.','success');await loadJobs();}catch(e){notify('submitMessage',e.message,'error');}}
+async function deleteHistory(){if(!confirm('Permanently delete all completed, failed and cancelled jobs in your history? Active jobs will be kept.'))return;try{const d=await api('/api/jobs/history',{method:'DELETE'});notify('submitMessage',d.deleted+' history item(s) deleted. '+d.active_preserved+' active job(s) kept.','success');await loadJobs();}catch(e){notify('submitMessage',e.message,'error');}}
+async function changePassword(){const current=$('currentPassword').value,newValue=$('newPassword').value,confirmValue=$('confirmPassword').value;if(!current||!newValue)return notify('accountMessage','Enter your current and new password.','error');if(newValue!==confirmValue)return notify('accountMessage','The new passwords do not match.','error');try{const d=await api('/api/auth/password',{method:'POST',body:JSON.stringify({current_password:current,new_password:newValue})});if(d.token){token=d.token;localStorage.setItem('vh_token',token);}['currentPassword','newPassword','confirmPassword'].forEach(id=>$(id).value='');notify('accountMessage','Password updated successfully.','success');}catch(e){notify('accountMessage',e.message,'error');}}
 async function loadKeys(){try{const data=await api('/api/keys');$('keysList').innerHTML=(data.keys||[]).map(k=>`<div class="job row"><div class="grow"><b>${esc(k.name)}</b><div class="small">${esc(k.prefix||'')} · ${k.revoked?'Revoked':'Active'}</div></div>${k.revoked?'':`<button class="btn" onclick="revokeKey('${esc(k.id)}')">Revoke</button>`}</div>`).join('')||'<p class="small">No API keys created.</p>';}catch(e){$('keysList').textContent=e.message;}}
 async function createKey(){try{const data=await api('/api/keys',{method:'POST',body:JSON.stringify({name:$('keyName').value.trim()||'Default Key'})});$('newKey').innerHTML=`<div class="code"><b>Copy this key now. It will not be shown again:</b><br>${esc(data.key)}<br><button class="btn" style="margin-top:9px" onclick="navigator.clipboard.writeText('${esc(data.key)}')">Copy key</button></div>`;loadKeys();}catch(e){$('newKey').textContent=e.message;}}
 async function revokeKey(id){if(!confirm('Revoke this API key?'))return;try{await api('/api/keys/'+id,{method:'DELETE'});loadKeys();}catch(e){alert(e.message);}}
