@@ -747,7 +747,9 @@ def user_facing_download_error(exc):
     Convert known upstream access challenges into actionable job errors.
     Do not retry or attempt to bypass provider verification challenges.
     """
-    message = str(exc)
+    # FastAPI/Starlette HTTPException stores its message in .detail and may
+    # stringify to an empty string. Preserve validation messages in worker errors.
+    message = str(getattr(exc, "detail", None) or exc)
     lowered = message.lower().replace("’", "'")
     if "sign in to confirm" in lowered and "not a bot" in lowered:
         return (
@@ -1971,7 +1973,18 @@ def developer_info(request: Request):
         "usage": "GET /v1/usage",
         "mcp": base + "/mcp/",
         "docs": base + "/docs",
-        "note": "Job execution is server-side; clients may disconnect and reconnect later with the same job_id.",
+        "supported_public_sources": [
+            "Vimeo", "Dailymotion", "TikTok", "Instagram", "Facebook",
+            "X", "Reddit", "Twitch", "Rumble", "PeerTube",
+            "SoundCloud", "Bandcamp", "Mixcloud", "TED", "Internet Archive",
+            "direct public audio/video media URLs",
+        ],
+        "unsupported_sources": ["YouTube"],
+        "upload_formats": [
+            "MP4", "MOV", "MKV", "WEBM", "AVI", "M4V", "MP3", "WAV",
+            "M4A", "AAC", "FLAC", "OGG", "OPUS",
+        ],
+        "note": "Only public, accessible media that the user is authorised to process is supported. Provider availability can change; private, login-only, live or DRM-protected media may not work. Job execution is server-side; clients may disconnect and reconnect later with the same job_id.",
     }
 
 
@@ -2085,7 +2098,7 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
   </div>
   <div class="glass panel">
     <h2>Transcribe from a supported source</h2>
-    <p class="muted">Use public media links from Vimeo, Dailymotion, TikTok, Instagram, Facebook, X, Reddit, Twitch, Rumble, PeerTube, SoundCloud or Internet Archive. YouTube is not supported. Private, login-only or DRM-protected media may not be available.</p>
+    <p class="muted">Use public media links from Vimeo, Dailymotion, TikTok, Instagram, Facebook, X, Reddit, Twitch, Rumble, PeerTube, SoundCloud, Bandcamp, Mixcloud, TED or Internet Archive. YouTube is not supported. Direct MP4, MOV, WebM, MP3, WAV and M4A media URLs are also accepted. Private, login-only or DRM-protected media may not be available.</p>
     <div class="row mobilecol" style="margin-top:16px"><input id="landingUrl" class="field grow" placeholder="Paste a supported video or audio URL"><button class="btn primary" onclick="startFromLanding()">Transcribe link</button></div>
     <div style="height:1px;background:var(--line);margin:18px 0"></div>
     <label class="small" for="landingFile">Or upload an audio/video file directly</label>
@@ -2116,7 +2129,7 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
   </nav>
 
   <section id="tab-transcribe" class="glass panel">
-    <h2>New transcription</h2><p class="muted">Use an accessible public link from Vimeo, Dailymotion, TikTok, Instagram, Facebook, X, Reddit, Twitch, Rumble, PeerTube, SoundCloud or Internet Archive. YouTube is not supported. Private, login-only or DRM-protected media may not work.</p>
+    <h2>New transcription</h2><p class="muted">Use public links from Vimeo, Dailymotion, TikTok, Instagram, Facebook, X, Reddit, Twitch, Rumble, PeerTube, SoundCloud, Bandcamp, Mixcloud, TED or Internet Archive. YouTube is not supported. Direct MP4, MOV, WebM, MP3, WAV and M4A media URLs are also accepted. Private, login-only or DRM-protected media may not work.</p>
     <label class="small">Supported video or audio URL</label><div class="row mobilecol" style="margin-top:7px"><input id="videoUrl" class="field grow" placeholder="Paste a public media URL (not YouTube)"><button class="btn primary" onclick="submitUrl()">Start job</button></div>
     <div style="height:1px;background:var(--line);margin:22px 0"></div>
     <label class="small" for="mediaFile">Upload video or audio directly</label><div class="row mobilecol" style="margin-top:7px"><input id="mediaFile" type="file" class="field grow" accept="audio/*,video/*,.mp3,.wav,.m4a,.aac,.flac,.ogg,.opus,.mp4,.mov,.mkv,.webm,.avi,.m4v,.mpeg,.mpg,.3gp"><button class="btn" onclick="submitUpload()">Upload & transcribe</button></div>
