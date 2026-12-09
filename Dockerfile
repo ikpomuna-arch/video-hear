@@ -229,7 +229,6 @@ def init_db():
         "paystack_email_token": "TEXT",
         "cancel_at_period_end": "INTEGER DEFAULT 0",
         "password_changed_at": "REAL",
-        "cancel_requested": "INTEGER DEFAULT 0",
     })
     ensure_columns(conn, "jobs", {
         "source_type": "TEXT DEFAULT 'url'",
@@ -245,6 +244,7 @@ def init_db():
         "attempts": "INTEGER DEFAULT 0",
         "worker_id": "TEXT",
         "reserved_seconds": "REAL DEFAULT 0",
+        "cancel_requested": "INTEGER DEFAULT 0",
         "billed_seconds": "REAL DEFAULT 0",
         "max_duration_seconds": "REAL DEFAULT 0",
     })
