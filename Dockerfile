@@ -238,9 +238,6 @@ def init_db():
         "billing_currency": "TEXT DEFAULT 'NGN'",
         "billing_country_code": "TEXT DEFAULT 'NG'",
     })
-    ensure_columns(conn, "billing_checkouts", {
-        "country_code": "TEXT",
-    })
     ensure_columns(conn, "jobs", {
         "source_type": "TEXT DEFAULT 'url'",
         "media_path": "TEXT",
@@ -279,6 +276,9 @@ def init_db():
             created_at REAL NOT NULL
         )
     """)
+    ensure_columns(conn, "billing_checkouts", {
+        "country_code": "TEXT",
+    })
     conn.execute("""
         CREATE TABLE IF NOT EXISTS billing_provider_plans (
             provider TEXT NOT NULL,
