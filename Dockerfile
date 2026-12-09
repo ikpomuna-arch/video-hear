@@ -2106,7 +2106,7 @@ def public_billing():
         "plans": PLANS,
         "providers": {
             "stripe": bool(STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET),
-            "paystack": bool(PAYSTACK_SECRET_KEY and PAYSTACK_PLAN_PRO and PAYSTACK_PLAN_SCALE),
+            "paystack": bool(PAYSTACK_SECRET_KEY),
         },
         "payment_activation": "Paid access is granted only by verified provider events or transaction verification.",
     }
