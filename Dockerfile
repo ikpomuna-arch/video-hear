@@ -722,6 +722,24 @@ def validate_media_url(url):
     return url.strip()
 
 
+def user_facing_download_error(exc):
+    """
+    Convert known upstream access challenges into actionable job errors.
+    Do not retry or attempt to bypass provider verification challenges.
+    """
+    message = str(exc)
+    lowered = message.lower().replace("’", "'")
+    if "sign in to confirm" in lowered and "not a bot" in lowered:
+        return (
+            "YouTube requires browser/account verification for this request and has blocked "
+            "Video Hear's server from retrieving the media. This is a YouTube access restriction, "
+            "not a transcription failure. Do not keep retrying this same URL. To continue, use "
+            "Upload media with a video/audio file you are authorised to process, or provide a "
+            "direct media URL from a source that permits server-side access."
+        )
+    return message[:1500]
+
+
 def download_video(url, job_id, plan):
     import yt_dlp
     job_dir = JOBS_DIR / job_id
@@ -960,12 +978,18 @@ def process_job(job_id):
         )
         log.info("Job %s cancelled by user.", job_id)
     except Exception as exc:
-        log.exception("Job %s failed", job_id)
+        user_error = user_facing_download_error(exc)
+        if user_error.startswith("YouTube requires browser/account verification"):
+            log.warning("Job %s was blocked by YouTube verification; no automated retry will be attempted.", job_id)
+            failure_message = "YouTube requires verification · upload the media file instead"
+        else:
+            log.exception("Job %s failed", job_id)
+            failure_message = "Processing failed"
         latest = get_owned_job(job["user_id"], job_id)
         failure_progress = job_payload(latest)["progress"] if latest else 0.0
         update_job(
             job_id, status="failed", stage="failed", progress=failure_progress,
-            progress_message="Processing failed", error=str(exc)[:1500],
+            progress_message=failure_message, error=user_error,
             completed_at=time.time(), heartbeat_at=time.time(),
             reserved_seconds=0, worker_id=None,
         )
