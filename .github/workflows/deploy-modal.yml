@@ -35,7 +35,7 @@ jobs:
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
         run: |
-          modal image build -t video-hear-platform:latest .
+          modal image build -t video-hear-platform:latest --registry-secret docker-hub-credentials .
 
           modal server deploy \
             --image video-hear-platform:latest \
