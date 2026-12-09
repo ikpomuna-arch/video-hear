@@ -11,6 +11,10 @@ on:
 
   workflow_dispatch:
 
+concurrency:
+  group: video-hear-modal-deploy
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
