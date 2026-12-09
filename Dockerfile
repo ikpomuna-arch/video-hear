@@ -557,7 +557,7 @@ def update_job(job_id, **fields):
         "segments", "sound_events", "timeline", "stats", "heard_summary",
         "error", "progress", "source_type", "media_path", "stage",
         "progress_message", "progress_updated_at", "heartbeat_at", "started_at",
-        "completed_at", "attempts", "worker_id", "reserved_seconds",
+        "completed_at", "attempts", "worker_id", "reserved_seconds", "cancel_requested",
         "billed_seconds", "max_duration_seconds",
     }
     fields = {key: value for key, value in fields.items() if key in allowed}
@@ -670,7 +670,7 @@ def recover_interrupted_jobs():
         if int(row["cancel_requested"] or 0):
             conn.execute("""
                 UPDATE jobs SET status='cancelled',stage='cancelled',
-                    progress_message='Cancelled by user',
+                    progress_message='Cancelled by user',cancel_requested=0,
                     completed_at=?,updated_at=?,reserved_seconds=0,worker_id=NULL
                 WHERE id=?
             """, (time.time(), time.time(), row["id"]))
@@ -954,7 +954,7 @@ def process_job(job_id):
     except JobCancelled:
         update_job(
             job_id, status="cancelled", stage="cancelled",
-            progress_message="Cancelled by user", error=None,
+            progress_message="Cancelled by user", error=None, cancel_requested=0,
             completed_at=time.time(), heartbeat_at=time.time(),
             reserved_seconds=0, worker_id=None,
         )
