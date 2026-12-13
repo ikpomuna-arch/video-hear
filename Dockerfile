@@ -72,7 +72,7 @@ from urllib.parse import urlparse
 import bcrypt
 import jwt
 import requests
-from fastapi import FastAPI, Request, Response, UploadFile, File, Depends, HTTPException, Query
+from fastapi import FastAPI, Request, Response, UploadFile, File, Form, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -95,7 +95,8 @@ DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
 DB_PATH = Path(os.getenv("DATABASE_PATH", str(DATA_DIR / "video_hear.db")))
 JOBS_DIR = Path(os.getenv("JOBS_DIR", str(DATA_DIR / "jobs")))
 TMP_DIR = Path(os.getenv("TMP_DIR", str(DATA_DIR / "tmp")))
-for directory in (DB_PATH.parent, JOBS_DIR, TMP_DIR):
+WATERMARK_DIR = JOBS_DIR / "watermark"
+for directory in (DB_PATH.parent, JOBS_DIR, TMP_DIR, WATERMARK_DIR):
     directory.mkdir(parents=True, exist_ok=True)
 
 WHISPER_MODEL_NAME = os.getenv("WHISPER_MODEL", "small")
@@ -294,6 +295,18 @@ def init_db():
             PRIMARY KEY(provider, plan_id, amount, currency, key_fingerprint)
         )
     """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS watermark_jobs (
+            id TEXT PRIMARY KEY, user_id TEXT NOT NULL, status TEXT NOT NULL,
+            input_path TEXT, output_path TEXT, filename TEXT, masks_json TEXT NOT NULL,
+            duration REAL DEFAULT 0, width INTEGER DEFAULT 0, height INTEGER DEFAULT 0,
+            progress REAL DEFAULT 0, progress_message TEXT DEFAULT 'Waiting for a worker',
+            error TEXT, cancel_requested INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0,
+            created_at REAL NOT NULL, updated_at REAL NOT NULL, started_at REAL, completed_at REAL
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_watermark_user_created ON watermark_jobs(user_id, created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_watermark_queue ON watermark_jobs(status, created_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_user_created ON jobs(user_id, created_at DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(status, created_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_keys_hash ON api_keys(key_hash)")
@@ -464,6 +477,291 @@ def usage_snapshot(user_id):
         "api_key_limit": plan["api_keys"],
         "prices": {"usd_month": plan["price_usd"], "ngn_month": plan["price_ngn"]},
     }
+
+
+def watermark_usage_snapshot(user):
+    plan_id = user_plan(user)
+    now = datetime.now(timezone.utc)
+    if plan_id == "free":
+        period_start = datetime(now.year, now.month, now.day, tzinfo=timezone.utc).timestamp()
+        limit, period, reset_label = 1, "UTC day", "tomorrow at 00:00 UTC"
+    else:
+        period_start = month_start_timestamp()
+        limit, period, reset_label = int(PLANS[plan_id]["videos_per_month"]), "UTC month", "the first day of next month (UTC)"
+    conn = get_db()
+    used = conn.execute(
+        """SELECT COUNT(*) AS n FROM watermark_jobs WHERE user_id=? AND created_at>=?
+           AND status IN ('uploading','queued','processing','completed')""",
+        (user["id"], period_start),
+    ).fetchone()["n"]
+    active = conn.execute(
+        "SELECT COUNT(*) AS n FROM watermark_jobs WHERE user_id=? AND status IN ('uploading','queued','processing')",
+        (user["id"],),
+    ).fetchone()["n"]
+    conn.close()
+    return {"plan": plan_id, "used": int(used), "limit": limit, "remaining": max(0, limit-int(used)),
+            "active": int(active), "period": period, "reset_label": reset_label}
+
+
+def reserve_watermark_job(user, masks):
+    plan_id, now = user_plan(user), time.time()
+    current = datetime.fromtimestamp(now, timezone.utc)
+    if plan_id == "free":
+        period_start, limit = datetime(current.year, current.month, current.day, tzinfo=timezone.utc).timestamp(), 1
+    else:
+        period_start, limit = month_start_timestamp(), int(PLANS[plan_id]["videos_per_month"])
+    max_active, job_id = int(PLANS[plan_id]["concurrent_jobs"]), str(uuid.uuid4())
+    conn = get_db()
+    conn.execute("BEGIN IMMEDIATE")
+    used = conn.execute(
+        """SELECT COUNT(*) AS n FROM watermark_jobs WHERE user_id=? AND created_at>=?
+           AND status IN ('uploading','queued','processing','completed')""",
+        (user["id"], period_start),
+    ).fetchone()["n"]
+    active = conn.execute(
+        "SELECT COUNT(*) AS n FROM watermark_jobs WHERE user_id=? AND status IN ('uploading','queued','processing')",
+        (user["id"],),
+    ).fetchone()["n"]
+    if int(used) >= limit:
+        conn.rollback()
+        conn.close()
+        period_label = "per day" if plan_id == "free" else "per month"
+        raise HTTPException(402, f"Watermark removal limit reached ({limit} {period_label} on your {PLANS[plan_id]['name']} plan).")
+    if int(active) >= max_active:
+        conn.rollback()
+        conn.close()
+        raise HTTPException(429, f"Your {PLANS[plan_id]['name']} plan allows {max_active} active media job(s). Wait for one to finish.")
+    conn.execute(
+        """INSERT INTO watermark_jobs (id,user_id,status,masks_json,created_at,updated_at,progress,progress_message)
+           VALUES (?,?,?,?,?,?,0,'Receiving video upload')""",
+        (job_id, user["id"], "uploading", json.dumps(masks), now, now),
+    )
+    conn.commit()
+    conn.close()
+    return job_id
+
+
+def parse_watermark_masks(raw_masks):
+    try:
+        items = json.loads(raw_masks)
+    except Exception:
+        raise HTTPException(400, "Watermark areas are invalid. Draw the areas again and retry.")
+    if not isinstance(items, list) or not items or len(items) > 20:
+        raise HTTPException(400, "Mark between 1 and 20 watermark areas.")
+    clean = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise HTTPException(400, "A watermark area is invalid.")
+        try:
+            x, y, w, h = (float(item[key]) for key in ("x", "y", "w", "h"))
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(400, "A watermark area is invalid.")
+        if not all(math.isfinite(v) for v in (x, y, w, h)):
+            raise HTTPException(400, "A watermark area contains invalid coordinates.")
+        if x < 0 or y < 0 or w <= 0 or h <= 0 or x+w > 1.00001 or y+h > 1.00001:
+            raise HTTPException(400, "A watermark area must stay inside the video preview.")
+        if w < 0.004 or h < 0.004:
+            raise HTTPException(400, "Each watermark area must be larger. Draw around the full visible mark.")
+        clean.append({"x": x, "y": y, "w": w, "h": h})
+    return clean
+
+
+def probe_watermark_video(path):
+    try:
+        result = subprocess.run(
+            ["ffprobe","-v","error","-select_streams","v:0",
+             "-show_entries","stream=width,height:format=duration","-of","json",str(path)],
+            capture_output=True,text=True,timeout=45,check=True,
+        )
+        payload = json.loads(result.stdout or "{}")
+        streams = payload.get("streams") or []
+        if not streams:
+            raise RuntimeError("The uploaded file does not contain a video stream.")
+        width, height = int(streams[0].get("width") or 0), int(streams[0].get("height") or 0)
+        duration = float((payload.get("format") or {}).get("duration") or streams[0].get("duration") or 0)
+        if width < 16 or height < 16 or duration <= 0:
+            raise RuntimeError("Video dimensions or duration could not be read.")
+        return width, height, duration
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("The uploaded video took too long to inspect.")
+    except subprocess.CalledProcessError:
+        raise RuntimeError("Video inspection failed. Upload a standard MP4, MOV, MKV or WebM video.")
+    except (ValueError, KeyError, TypeError):
+        raise RuntimeError("Video metadata could not be read.")
+
+
+def update_watermark_job(job_id, **fields):
+    allowed = {"status","input_path","output_path","filename","duration","width","height","progress",
+               "progress_message","error","cancel_requested","attempts","started_at","completed_at"}
+    fields = {key:value for key,value in fields.items() if key in allowed}
+    if not fields:
+        return
+    fields["updated_at"] = time.time()
+    assignments = ", ".join(key+"=?" for key in fields)
+    conn = get_db()
+    conn.execute("UPDATE watermark_jobs SET "+assignments+" WHERE id=?", (*fields.values(),job_id))
+    conn.commit()
+    conn.close()
+
+
+def watermark_job_payload(row):
+    item = dict(row)
+    output_path = Path(item.get("output_path") or "")
+    try:
+        output_path.resolve().relative_to(WATERMARK_DIR.resolve())
+        available = bool(output_path.is_file())
+    except (ValueError,OSError):
+        available = False
+    return {"job_id":item["id"],"filename":item.get("filename") or "video","status":item["status"],
+            "progress":100.0 if item["status"]=="completed" and available else round(float(item.get("progress") or 0),1),
+            "progress_message":item.get("progress_message") or "","error":item.get("error"),
+            "download_available":available,"created_at":item.get("created_at"),
+            "completed_at":item.get("completed_at"),"duration":round(float(item.get("duration") or 0),2)}
+
+
+def check_watermark_cancelled(job_id):
+    conn = get_db()
+    row = conn.execute("SELECT status,cancel_requested FROM watermark_jobs WHERE id=?",(job_id,)).fetchone()
+    conn.close()
+    if not row or row["status"]=="cancelled" or int(row["cancel_requested"] or 0):
+        raise JobCancelled("Watermark removal was cancelled.")
+
+
+def claim_next_watermark_job():
+    conn = get_db()
+    conn.execute("BEGIN IMMEDIATE")
+    row = conn.execute("SELECT id FROM watermark_jobs WHERE status='queued' ORDER BY created_at ASC LIMIT 1").fetchone()
+    if not row:
+        conn.commit()
+        conn.close()
+        return None
+    job_id, now = row["id"], time.time()
+    conn.execute(
+        """UPDATE watermark_jobs SET status='processing',progress=2,
+           progress_message='Preparing video reconstruction',started_at=COALESCE(started_at,?),updated_at=?,
+           attempts=COALESCE(attempts,0)+1 WHERE id=? AND status='queued'""",
+        (now,now,job_id),
+    )
+    changed = conn.execute("SELECT changes()").fetchone()[0]
+    conn.commit()
+    conn.close()
+    return job_id if changed else None
+
+
+def recover_interrupted_watermark_jobs():
+    conn = get_db()
+    rows = conn.execute("SELECT id,status,input_path,attempts,cancel_requested FROM watermark_jobs WHERE status IN ('uploading','processing')").fetchall()
+    for row in rows:
+        if int(row["cancel_requested"] or 0):
+            conn.execute("UPDATE watermark_jobs SET status='cancelled',progress_message='Cancelled',completed_at=?,updated_at=? WHERE id=?",
+                         (time.time(),time.time(),row["id"]))
+        elif row["status"]=="processing" and row["input_path"] and Path(row["input_path"]).is_file() and int(row["attempts"] or 0)<3:
+            conn.execute("UPDATE watermark_jobs SET status='queued',progress_message='Requeued after service restart',updated_at=? WHERE id=?",
+                         (time.time(),row["id"]))
+        else:
+            conn.execute("UPDATE watermark_jobs SET status='failed',error='The upload or processing was interrupted. Please upload the video again.',progress_message='Processing failed',completed_at=?,updated_at=? WHERE id=?",
+                         (time.time(),time.time(),row["id"]))
+    conn.commit()
+    conn.close()
+    if rows:
+        log.warning("Recovered %s interrupted watermark removal job(s).",len(rows))
+
+
+def process_watermark_job(job_id):
+    conn = get_db()
+    row = conn.execute("SELECT * FROM watermark_jobs WHERE id=?",(job_id,)).fetchone()
+    conn.close()
+    if not row:
+        return
+    job, process, log_tail = dict(row), None, []
+    try:
+        check_watermark_cancelled(job_id)
+        source, output = Path(job.get("input_path") or ""), Path(job.get("output_path") or "")
+        source.resolve().relative_to(WATERMARK_DIR.resolve())
+        output.resolve().relative_to(WATERMARK_DIR.resolve())
+        if not source.is_file():
+            raise RuntimeError("The uploaded video is no longer available. Please upload it again.")
+        width,height,duration = int(job["width"]),int(job["height"]),float(job["duration"])
+        filters, padding = [], max(2,int(min(width,height)*0.006))
+        for mask in json.loads(job.get("masks_json") or "[]"):
+            left=max(0,int(round(mask["x"]*width))-padding)
+            top=max(0,int(round(mask["y"]*height))-padding)
+            right=min(width,int(round((mask["x"]+mask["w"])*width))+padding)
+            bottom=min(height,int(round((mask["y"]+mask["h"])*height))+padding)
+            box_width,box_height=right-left,bottom-top
+            if box_width<4 or box_height<4:
+                raise RuntimeError("One selected watermark area is too small to reconstruct.")
+            filters.append("delogo=x={}:y={}:w={}:h={}:show=0".format(left,top,box_width,box_height))
+        filters.append("pad=ceil(iw/2)*2:ceil(ih/2)*2")
+        update_watermark_job(job_id,progress=4,progress_message="Reconstructing marked areas")
+        command=["ffmpeg","-hide_banner","-loglevel","error","-y","-i",str(source),
+                 "-map","0:v:0","-map","0:a?","-vf",",".join(filters),"-map_metadata","0",
+                 "-c:v","libx264","-preset","veryfast","-crf","17","-pix_fmt","yuv420p",
+                 "-c:a","aac","-b:a","192k","-movflags","+faststart",
+                 "-progress","pipe:1","-stats_period","1","-nostats",str(output)]
+        process=subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1)
+        last_cancel_check,last_saved_progress=0.0,0.0
+        for line in process.stdout:
+            line=line.strip()
+            if line:
+                log_tail.append(line)
+                if len(log_tail)>20:
+                    log_tail.pop(0)
+            if line.startswith("out_time_ms="):
+                try:
+                    elapsed=float(line.split("=",1)[1])/1000000.0
+                    progress=min(98.0,4.0+(elapsed/max(duration,0.1))*94.0)
+                    if progress-last_saved_progress>=1.0:
+                        update_watermark_job(job_id,progress=progress,
+                            progress_message="Removing watermark areas · "+str(round(progress))+"%")
+                        last_saved_progress=progress
+                except (ValueError,IndexError):
+                    pass
+            if time.time()-last_cancel_check>1.0:
+                last_cancel_check=time.time()
+                try:
+                    check_watermark_cancelled(job_id)
+                except JobCancelled:
+                    process.terminate()
+                    try: process.wait(timeout=8)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                    raise
+        return_code=process.wait()
+        if return_code!=0:
+            detail=" ".join(log_tail[-8:])[-1200:]
+            raise RuntimeError("Video reconstruction failed. "+(detail or "Try a shorter or standard MP4 video."))
+        check_watermark_cancelled(job_id)
+        if not output.is_file() or output.stat().st_size<1024:
+            raise RuntimeError("The cleaned video could not be created.")
+        update_watermark_job(job_id,status="completed",progress=100,
+            progress_message="Watermark removal completed",error=None,completed_at=time.time(),cancel_requested=0)
+        log.info("Watermark removal job %s completed.",job_id)
+    except JobCancelled:
+        if process and process.poll() is None:
+            process.terminate()
+            try: process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        update_watermark_job(job_id,status="cancelled",progress_message="Cancelled by user",
+            completed_at=time.time(),cancel_requested=0,error=None)
+    except Exception as exc:
+        if process and process.poll() is None:
+            process.terminate()
+            try: process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        try:
+            partial=Path(job.get("output_path") or "")
+            if partial.is_file(): partial.unlink()
+        except OSError:
+            pass
+        update_watermark_job(job_id,status="failed",progress_message="Watermark removal failed",
+            error=str(exc)[:1500],completed_at=time.time())
+        log.exception("Watermark removal job %s failed.",job_id)
 
 
 def assert_can_submit(user_id):
@@ -1095,6 +1393,20 @@ def cleanup_expired_media():
             removed += 1
     if removed:
         log.info("Removed %s expired media work folders; retained completed video files.", removed)
+    wm_conn = get_db()
+    expired_watermark_jobs = wm_conn.execute(
+        "SELECT id FROM watermark_jobs WHERE status IN ('completed','failed','cancelled') AND completed_at IS NOT NULL AND completed_at<?",
+        (cutoff,),
+    ).fetchall()
+    for wm_row in expired_watermark_jobs:
+        import shutil
+        shutil.rmtree(WATERMARK_DIR / wm_row["id"], ignore_errors=True)
+        wm_conn.execute(
+            "UPDATE watermark_jobs SET status='expired',input_path=NULL,output_path=NULL,progress_message='Stored output expired after 7 days',updated_at=? WHERE id=?",
+            (time.time(),wm_row["id"]),
+        )
+    wm_conn.commit()
+    wm_conn.close()
 
 
 async def worker_loop():
@@ -1104,6 +1416,10 @@ async def worker_loop():
         if time.time() - last_cleanup > 3600:
             await asyncio.to_thread(cleanup_expired_media)
             last_cleanup = time.time()
+        watermark_job_id = claim_next_watermark_job()
+        if watermark_job_id:
+            await asyncio.to_thread(process_watermark_job, watermark_job_id)
+            continue
         job_id = claim_next_job()
         if not job_id:
             await asyncio.sleep(0.8)
@@ -1586,6 +1902,7 @@ mcp_app = mcp.http_app(path="/")
 @asynccontextmanager
 async def app_lifespan(app):
     recover_interrupted_jobs()
+    recover_interrupted_watermark_jobs()
     async with mcp_app.lifespan(app):
         worker = asyncio.create_task(worker_loop(), name="video-hear-job-worker")
         try:
@@ -1628,11 +1945,14 @@ def health():
         f"SELECT COUNT(*) n FROM jobs WHERE status IN ({','.join('?' for _ in ACTIVE_STATUSES)})",
         ACTIVE_STATUSES,
     ).fetchone()["n"]
+    watermark_queued = conn.execute("SELECT COUNT(*) n FROM watermark_jobs WHERE status='queued'").fetchone()["n"]
+    watermark_active = conn.execute("SELECT COUNT(*) n FROM watermark_jobs WHERE status='processing'").fetchone()["n"]
     conn.close()
     return {
-        "status": "ok", "ok": True, "version": "3.1.0",
+        "status": "ok", "ok": True, "version": "3.2.0",
         "model": WHISPER_MODEL_NAME, "plans": list(PLANS.keys()),
         "queue": {"queued": int(queued), "active": int(active)},
+        "watermark_queue": {"queued": int(watermark_queued), "active": int(watermark_active)},
         "stripe_configured": bool(STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET),
         "paystack_configured": bool(PAYSTACK_SECRET_KEY),
         "mcp_endpoint": "/mcp/",
@@ -2154,6 +2474,166 @@ async def submit_upload_job(
         raise
     finally:
         await file.close()
+
+
+@app.get("/api/watermark/usage")
+async def watermark_usage(user=Depends(get_current_user)):
+    return watermark_usage_snapshot(user)
+
+
+@app.get("/api/watermark/jobs")
+async def list_watermark_jobs(user=Depends(get_current_user)):
+    conn=get_db()
+    rows=conn.execute("SELECT * FROM watermark_jobs WHERE user_id=? ORDER BY created_at DESC LIMIT 12",(user["id"],)).fetchall()
+    conn.close()
+    return {"jobs":[watermark_job_payload(row) for row in rows]}
+
+
+@app.post("/api/watermark/remove")
+async def submit_watermark_removal(
+    file: UploadFile = File(...), masks: str = Form(...),
+    rights_confirmed: str = Form("false"), user=Depends(get_current_user),
+):
+    if str(rights_confirmed).strip().lower() not in ("true","1","yes","on"):
+        raise HTTPException(400,"Confirm that you own this video or have permission to edit it.")
+    clean_masks=parse_watermark_masks(masks)
+    filename=Path(file.filename or "video.mp4").name[:180]
+    suffix=Path(filename).suffix.lower()
+    allowed_extensions={".mp4",".m4v",".mov",".mkv",".webm",".avi",".mpeg",".mpg",".3gp",".ts",".m2ts"}
+    if suffix not in allowed_extensions:
+        raise HTTPException(400,"Upload a supported video file: MP4, MOV, MKV, WebM, AVI or M4V.")
+    plan=PLANS[user_plan(user)]
+    max_bytes=int(plan["max_upload_mb"])*1024*1024
+    job_id=reserve_watermark_job(user,clean_masks)
+    job_dir=WATERMARK_DIR/job_id
+    job_dir.mkdir(parents=True,exist_ok=True)
+    input_path=job_dir/("original"+suffix)
+    output_path=job_dir/"watermark-removed.mp4"
+    total=0
+    try:
+        with open(input_path,"wb") as destination:
+            while True:
+                chunk=await file.read(1024*1024)
+                if not chunk: break
+                total+=len(chunk)
+                if total>max_bytes:
+                    raise HTTPException(413,f"Upload exceeds your plan limit of {plan['max_upload_mb']} MB.")
+                destination.write(chunk)
+        if total==0: raise HTTPException(400,"The uploaded video is empty.")
+        width,height,duration=probe_watermark_video(input_path)
+        max_duration=float(plan["max_minutes"])*60
+        if duration>max_duration:
+            raise HTTPException(413,f"This plan allows videos up to {plan['max_minutes']} minutes. Your video is {duration/60:.1f} minutes.")
+        update_watermark_job(job_id,status="queued",input_path=str(input_path),output_path=str(output_path),
+            filename=filename,duration=duration,width=width,height=height,progress=0,
+            progress_message="Upload received · Waiting for a worker")
+        return {"job_id":job_id,"status":"queued",
+            "message":"Video uploaded. Watermark removal will continue on the server.",
+            "usage":watermark_usage_snapshot(user)}
+    except HTTPException:
+        import shutil
+        shutil.rmtree(job_dir,ignore_errors=True)
+        conn=get_db()
+        conn.execute("DELETE FROM watermark_jobs WHERE id=? AND user_id=?",(job_id,user["id"]))
+        conn.commit()
+        conn.close()
+        raise
+    except Exception as exc:
+        import shutil
+        shutil.rmtree(job_dir,ignore_errors=True)
+        conn=get_db()
+        conn.execute("DELETE FROM watermark_jobs WHERE id=? AND user_id=?",(job_id,user["id"]))
+        conn.commit()
+        conn.close()
+        raise HTTPException(400,str(exc)[:800])
+    finally:
+        await file.close()
+
+
+@app.get("/api/watermark/jobs/{job_id}")
+async def read_watermark_job(job_id: str,user=Depends(get_current_user)):
+    conn=get_db()
+    row=conn.execute("SELECT * FROM watermark_jobs WHERE id=? AND user_id=?",(job_id,user["id"])).fetchone()
+    conn.close()
+    if not row: raise HTTPException(404,"Watermark removal job not found.")
+    return watermark_job_payload(row)
+
+
+@app.post("/api/watermark/jobs/{job_id}/cancel")
+async def cancel_watermark_job(job_id: str,user=Depends(get_current_user)):
+    conn=get_db()
+    row=conn.execute("SELECT * FROM watermark_jobs WHERE id=? AND user_id=?",(job_id,user["id"])).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(404,"Watermark removal job not found.")
+    if row["status"] in ("completed","failed","cancelled","expired"):
+        conn.close()
+        return {"status":row["status"]}
+    if row["status"]=="queued":
+        conn.execute("UPDATE watermark_jobs SET status='cancelled',cancel_requested=0,progress_message='Cancelled by user',completed_at=?,updated_at=? WHERE id=?",
+                     (time.time(),time.time(),job_id))
+        result="cancelled"
+    else:
+        conn.execute("UPDATE watermark_jobs SET cancel_requested=1,progress_message='Cancellation requested',updated_at=? WHERE id=?",
+                     (time.time(),job_id))
+        result="cancelling"
+    conn.commit()
+    conn.close()
+    return {"status":result}
+
+
+@app.delete("/api/watermark/jobs/{job_id}")
+async def delete_watermark_job(job_id: str,user=Depends(get_current_user)):
+    conn=get_db()
+    row=conn.execute("SELECT status FROM watermark_jobs WHERE id=? AND user_id=?",(job_id,user["id"])).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(404,"Watermark removal job not found.")
+    if row["status"] in ("uploading","queued","processing"):
+        conn.close()
+        raise HTTPException(409,"Cancel this removal and wait for it to stop before deleting it.")
+    conn.execute("DELETE FROM watermark_jobs WHERE id=? AND user_id=?",(job_id,user["id"]))
+    conn.commit()
+    conn.close()
+    import shutil
+    shutil.rmtree(WATERMARK_DIR/job_id,ignore_errors=True)
+    return {"deleted":True}
+
+
+@app.get("/api/watermark/jobs/{job_id}/download-access")
+async def watermark_download_access(job_id: str,user=Depends(get_current_user)):
+    conn=get_db()
+    row=conn.execute("SELECT status,output_path FROM watermark_jobs WHERE id=? AND user_id=?",(job_id,user["id"])).fetchone()
+    conn.close()
+    if not row or row["status"]!="completed": raise HTTPException(404,"The cleaned video is not ready.")
+    path=Path(row["output_path"] or "")
+    try: path.resolve().relative_to((WATERMARK_DIR/job_id).resolve())
+    except (ValueError,OSError): raise HTTPException(404,"The cleaned video is unavailable.")
+    if not path.is_file(): raise HTTPException(404,"The cleaned video has expired.")
+    expires=datetime.now(timezone.utc)+timedelta(hours=12)
+    access_token=jwt.encode({"sub":user["id"],"job":job_id,"scope":"watermark-output","exp":expires},
+                            SECRET_KEY,algorithm=JWT_ALGORITHM)
+    return {"download_url":f"/api/watermark/jobs/{job_id}/download?token={access_token}"}
+
+
+@app.get("/api/watermark/jobs/{job_id}/download")
+async def download_watermark_output(job_id: str,token: str=Query(...)):
+    try: claims=jwt.decode(token,SECRET_KEY,algorithms=[JWT_ALGORITHM])
+    except Exception: raise HTTPException(401,"This download link has expired. Refresh the job and try again.")
+    if claims.get("scope")!="watermark-output" or claims.get("job")!=job_id or not claims.get("sub"):
+        raise HTTPException(403,"This download link is not valid for this video.")
+    conn=get_db()
+    row=conn.execute("SELECT status,output_path,filename FROM watermark_jobs WHERE id=? AND user_id=?",
+                     (job_id,claims["sub"])).fetchone()
+    conn.close()
+    if not row or row["status"]!="completed": raise HTTPException(404,"The cleaned video is no longer available.")
+    path=Path(row["output_path"] or "")
+    try: path.resolve().relative_to((WATERMARK_DIR/job_id).resolve())
+    except (ValueError,OSError): raise HTTPException(404,"The cleaned video is unavailable.")
+    if not path.is_file(): raise HTTPException(404,"The cleaned video has expired.")
+    stem=Path(row["filename"] or "video").stem[:100]
+    return FileResponse(path,media_type="video/mp4",filename=stem+"_watermark_removed.mp4",
+        headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
 
 
 @app.get("/api/jobs")
