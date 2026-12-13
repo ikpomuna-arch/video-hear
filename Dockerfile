@@ -32,6 +32,7 @@ RUN pip install --no-cache-dir \
     "pydantic>=2.6,<3" \
     "requests>=2.31" \
     "numpy>=1.26" \
+    "opencv-python-headless>=4.10,<5" \
     "librosa>=0.10" \
     "soundfile>=0.12" \
     "openai>=1.30" \
@@ -669,6 +670,71 @@ def recover_interrupted_watermark_jobs():
         log.warning("Recovered %s interrupted watermark removal job(s).",len(rows))
 
 
+def detect_watermark_regions(video_path, width, height, duration, job_id=None):
+    """Conservatively detect persistent logo/text-like overlays in sampled frames."""
+    import cv2
+    import numpy as np
+
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        raise RuntimeError("Automatic watermark scan could not open this video.")
+    sample_times = sorted(set(min(max(duration*f, 0.0), max(duration-0.05, 0.0))
+                              for f in (0.08,0.2,0.34,0.48,0.62,0.76,0.9)))
+    edges = []
+    try:
+        for index, seconds in enumerate(sample_times):
+            if job_id:
+                check_watermark_cancelled(job_id)
+                update_watermark_job(job_id,progress=1+index*0.35,
+                    progress_message="Automatically scanning video for watermark overlays")
+            cap.set(cv2.CAP_PROP_POS_MSEC,seconds*1000)
+            ok,frame=cap.read()
+            if not ok or frame is None:
+                continue
+            target_w=min(960,width)
+            target_h=max(1,round(height*target_w/width))
+            gray=cv2.cvtColor(cv2.resize(frame,(target_w,target_h)),cv2.COLOR_BGR2GRAY)
+            edges.append(cv2.Canny(cv2.GaussianBlur(gray,(3,3),0),65,150))
+    finally:
+        cap.release()
+    if len(edges)<3:
+        raise RuntimeError("Automatic detection needs at least three readable frames. Try an MP4 video.")
+    import numpy as np
+    persistence=np.mean(np.stack(edges,axis=0)>0,axis=0)
+    stable=(persistence>=0.72).astype("uint8")*255
+    h,w=stable.shape[:2]
+    kernel=cv2.getStructuringElement(cv2.MORPH_RECT,(3,3))
+    stable=cv2.morphologyEx(stable,cv2.MORPH_CLOSE,kernel,iterations=2)
+    count,labels,stats,_=cv2.connectedComponentsWithStats(stable,8)
+    candidates=[]
+    for label in range(1,count):
+        x,y,bw,bh,area=(int(v) for v in stats[label])
+        if bw<max(9,int(w*0.012)) or bh<max(7,int(h*0.009)):
+            continue
+        if bw>int(w*0.28) or bh>int(h*0.16) or area>int(w*h*0.012):
+            continue
+        near_edge=(x<w*0.24 or y<h*0.22 or x+bw>w*0.76 or y+bh>h*0.78)
+        if not near_edge or float(np.mean(persistence[y:y+bh,x:x+bw]))<0.76:
+            continue
+        px,py=max(3,int(bw*0.16)),max(3,int(bh*0.2))
+        candidates.append([max(0,x-px),max(0,y-py),min(w,x+bw+px),min(h,y+bh+py)])
+    if not candidates:
+        raise RuntimeError("Automatic detection could not confidently identify a persistent watermark. "
+            "No video was altered. Moving, animated, full-frame or scene-integrated marks may not be detected.")
+    merged=[]
+    for box in sorted(candidates,key=lambda b:(b[1],b[0])):
+        match=next((m for m in merged if not (box[0]>m[2]+12 or box[2]<m[0]-12 or box[1]>m[3]+12 or box[3]<m[1]-12)),None)
+        if match:
+            match[0],match[1]=min(match[0],box[0]),min(match[1],box[1])
+            match[2],match[3]=max(match[2],box[2]),max(match[3],box[3])
+        else:
+            merged.append(box)
+    sx,sy=width/w,height/h
+    return [{"x":x0*sx/width,"y":y0*sy/height,
+             "w":(x1-x0)*sx/width,"h":(y1-y0)*sy/height}
+            for x0,y0,x1,y1 in merged[:20]]
+
+
 def process_watermark_job(job_id):
     conn = get_db()
     row = conn.execute("SELECT * FROM watermark_jobs WHERE id=?",(job_id,)).fetchone()
@@ -684,8 +750,11 @@ def process_watermark_job(job_id):
         if not source.is_file():
             raise RuntimeError("The uploaded video is no longer available. Please upload it again.")
         width,height,duration = int(job["width"]),int(job["height"]),float(job["duration"])
+        update_watermark_job(job_id,progress=1,progress_message="Automatically detecting watermark overlays")
+        detected_masks=detect_watermark_regions(source,width,height,duration,job_id)
+        update_watermark_job(job_id,progress=4,progress_message="Detected "+str(len(detected_masks))+" region(s) · reconstructing")
         filters, padding = [], max(2,int(min(width,height)*0.006))
-        for mask in json.loads(job.get("masks_json") or "[]"):
+        for mask in detected_masks:
             left=max(0,int(round(mask["x"]*width))-padding)
             top=max(0,int(round(mask["y"]*height))-padding)
             right=min(width,int(round((mask["x"]+mask["w"])*width))+padding)
@@ -2493,12 +2562,12 @@ async def list_watermark_jobs(user=Depends(get_current_user)):
 
 @app.post("/api/watermark/remove")
 async def submit_watermark_removal(
-    file: UploadFile = File(...), masks: str = Form(...),
+    file: UploadFile = File(...),
     rights_confirmed: str = Form("false"), user=Depends(get_current_user),
 ):
     if str(rights_confirmed).strip().lower() not in ("true","1","yes","on"):
         raise HTTPException(400,"Confirm that you own this video or have permission to edit it.")
-    clean_masks=parse_watermark_masks(masks)
+    clean_masks=[]
     filename=Path(file.filename or "video.mp4").name[:180]
     suffix=Path(filename).suffix.lower()
     allowed_extensions={".mp4",".m4v",".mov",".mkv",".webm",".avi",".mpeg",".mpg",".3gp",".ts",".m2ts"}
@@ -3039,7 +3108,7 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
       <div class="grow">
         <div class="eyebrow">Video editing</div>
         <h2>Watermark remover</h2>
-        <p class="muted">Mark each watermark in the preview. Video Hear reconstructs the selected areas and keeps the rest of the frame outside those areas intact.</p>
+        <p class="muted">Upload your video. Video Hear automatically scans for persistent logo and text overlays, then reconstructs detected regions.</p>
       </div>
       <div class="stat" style="min-width:170px">
         <span class="small">Your allowance</span>
@@ -3050,16 +3119,8 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
     <label class="small" for="watermarkFile">Choose a video you own or are authorised to edit</label>
     <input id="watermarkFile" type="file" class="field" style="margin:7px 0 12px" accept="video/mp4,video/quicktime,video/x-matroska,video/webm,video/x-msvideo,.mp4,.m4v,.mov,.mkv,.webm,.avi,.mpeg,.mpg,.3gp" onchange="loadWatermarkPreview()">
     <div id="watermarkPreviewPanel" class="hidden">
-      <div id="watermarkStage" style="position:relative;width:100%;max-width:760px;margin:12px auto;overflow:hidden;border-radius:15px;background:#080d0a;aspect-ratio:16/9">
-        <video id="watermarkPreview" controls muted playsinline preload="metadata" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain"></video>
-        <canvas id="watermarkCanvas" aria-label="Draw boxes around watermark areas" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;touch-action:none"></canvas>
-      </div>
-      <div class="row mobilecol" style="margin:10px 0">
-        <button id="watermarkDrawButton" class="btn" type="button" onclick="toggleWatermarkDraw()">Add watermark area</button>
-        <button class="btn" type="button" onclick="undoWatermarkArea()">Undo last area</button>
-      </div>
-      <p class="small muted">Select “Add watermark area”, then draw a box around each visible watermark. Add up to 20 areas. For a moving watermark, cover the full area through which it travels. Avoid covering important video content.</p>
-      <div id="watermarkMasksList" class="small muted">No areas marked yet.</div>
+      <video id="watermarkPreview" controls muted playsinline preload="metadata" style="display:block;width:100%;max-width:760px;max-height:420px;aspect-ratio:16/9;object-fit:contain;background:#080d0a;border-radius:14px;margin:12px auto"></video>
+      <p class="small muted">Automatic scanning is enabled. No drawing, selecting or manual marking is required.</p>
     </div>
     <label class="row" style="align-items:flex-start;gap:10px;margin:16px 0">
       <input id="watermarkRights" type="checkbox" style="width:auto;margin-top:3px" onchange="updateWatermarkSubmitState()">
@@ -3252,17 +3313,12 @@ function toggleWatermarkDraw(){setWatermarkDrawMode(!watermarkDrawMode);}
 function loadWatermarkPreview(){
   const file=$('watermarkFile').files[0],video=$('watermarkPreview');
   if(watermarkPreviewObjectUrl)URL.revokeObjectURL(watermarkPreviewObjectUrl);
-  watermarkMasks=[];watermarkDrawing=null;setWatermarkDrawMode(false);renderWatermarkMasks();
+  watermarkMasks=[];watermarkDrawing=null;
   if(!file){$('watermarkPreviewPanel').classList.add('hidden');updateWatermarkSubmitState();return;}
   watermarkPreviewObjectUrl=URL.createObjectURL(file);
   video.src=watermarkPreviewObjectUrl;
   $('watermarkPreviewPanel').classList.remove('hidden');
-  video.onloadedmetadata=()=>{
-    const stage=$('watermarkStage'),canvas=$('watermarkCanvas');
-    stage.style.aspectRatio=video.videoWidth+' / '+video.videoHeight;
-    canvas.width=video.videoWidth;canvas.height=video.videoHeight;
-    renderWatermarkMasks();
-  };
+  video.onloadedmetadata=()=>{video.style.aspectRatio=video.videoWidth+' / '+video.videoHeight;};
   video.onerror=()=>notify('watermarkMessage','This browser cannot preview the selected video format. Try MP4 or WebM.','error');
   updateWatermarkSubmitState();
 }
@@ -3271,7 +3327,7 @@ function undoWatermarkArea(){if(watermarkMasks.length){watermarkMasks.pop();rend
 function updateWatermarkSubmitState(){
   const file=$('watermarkFile')&&$('watermarkFile').files[0];
   const agreed=$('watermarkRights')&&$('watermarkRights').checked;
-  const valid=!!(file&&watermarkMasks.length&&agreed&&$('watermarkCanvas').width&&watermarkRemaining>0);
+  const valid=!!(file&&agreed&&watermarkRemaining>0);
   if($('watermarkSubmit'))$('watermarkSubmit').disabled=!valid;
 }
 $('watermarkCanvas').addEventListener('pointerdown',event=>{
@@ -3348,12 +3404,12 @@ async function pollWatermarkJob(id){
 }
 async function submitWatermarkRemoval(){
   const file=$('watermarkFile').files[0];
-  if(!file||!watermarkMasks.length)return notify('watermarkMessage','Choose a video and mark every watermark area.','error');
+  if(!file)return notify('watermarkMessage','Choose a video first.','error');
   if(!$('watermarkRights').checked)return notify('watermarkMessage','Confirm that you own or are authorised to edit this video.','error');
-  const body=new FormData();body.append('file',file);body.append('masks',JSON.stringify(watermarkMasks));
+  const body=new FormData();body.append('file',file);
   body.append('rights_confirmed','true');
   const button=$('watermarkSubmit');button.disabled=true;button.textContent='Uploading video…';
-  notify('watermarkMessage','Uploading video and reserving your allowance…');
+  notify('watermarkMessage','Uploading video. Automatic watermark detection will run on the server…');
   try{
     const data=await api('/api/watermark/remove',{method:'POST',body});
     notify('watermarkMessage','Upload complete. Watermark removal is queued.','success');
