@@ -3,6 +3,55 @@
 # and verified Stripe/Paystack subscription execution.
 # One Dockerfile contains the complete application.
 
+# Build-time-only conversion of the small CC-BY watermark detector to ONNX.
+# PyTorch/Ultralytics are not copied into the production image.
+FROM python:3.11-slim AS watermark-model-build
+ENV DEBIAN_FRONTEND=noninteractive OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
+    "torch==2.5.1+cpu" "torchvision==0.20.1+cpu"
+RUN pip install --no-cache-dir "ultralytics==8.3.0" "onnx==1.17.0" "onnxruntime==1.20.1"
+RUN mkdir -p /models \
+    && curl -fL --retry 4 --retry-delay 2 \
+       https://huggingface.co/mnemic/watermarks_yolov8/resolve/main/watermarks_s_yolov8_v1.pt \
+       -o /models/watermark_detector.pt \
+    && echo "234f6ab07701dcc45127758b2e111e6c288f2fdcf6c96438ec508297b4264a49  /models/watermark_detector.pt" | sha256sum -c - \
+    && curl -fL --retry 4 --retry-delay 2 \
+       https://huggingface.co/andraniksargsyan/migan/resolve/1538c135034b8cfe7a8472f34d09c8a5a45b17a7/migan_pipeline_v2.onnx \
+       -o /models/migan_pipeline_v2.onnx \
+    && echo "6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b  /models/migan_pipeline_v2.onnx" | sha256sum -c -
+RUN python - <<'PY'
+from pathlib import Path
+import onnxruntime as ort
+from ultralytics import YOLO
+
+model = YOLO("/models/watermark_detector.pt")
+exported = Path(model.export(format="onnx", imgsz=640, opset=17,
+                              simplify=False, dynamic=False, half=False, device="cpu"))
+target = Path("/models/watermark_detector.onnx")
+if exported != target:
+    exported.replace(target)
+
+options = ort.SessionOptions()
+options.intra_op_num_threads = 1
+options.inter_op_num_threads = 1
+detector = ort.InferenceSession(str(target), sess_options=options, providers=["CPUExecutionProvider"])
+inp = detector.get_inputs()[0]
+assert len(inp.shape) == 4 and inp.shape[1] == 3, (inp.name, inp.shape)
+shape = [1, 3, 640, 640]
+out = detector.run(None, {inp.name: __import__("numpy").zeros(shape, dtype="float32")})
+assert out and out[0].ndim == 3, [x.shape for x in out]
+
+inpaint = ort.InferenceSession("/models/migan_pipeline_v2.onnx",
+                               sess_options=options, providers=["CPUExecutionProvider"])
+names = {item.name for item in inpaint.get_inputs()}
+assert {"image", "mask"}.issubset(names), names
+print("Watermark AI models passed ONNX CPU smoke checks.")
+print("Detector output:", out[0].shape)
+print("Inpainting inputs:", [(x.name, x.type, x.shape) for x in inpaint.get_inputs()])
+PY
+
 FROM public.ecr.aws/docker/library/python:3.11-slim
 
 ENV PYTHONUNBUFFERED=1 \
@@ -21,6 +70,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+RUN mkdir -p /app/models
+COPY --from=watermark-model-build /models/watermark_detector.onnx /app/models/watermark_detector.onnx
+COPY --from=watermark-model-build /models/migan_pipeline_v2.onnx /app/models/migan_pipeline_v2.onnx
 
 RUN pip install --no-cache-dir \
     "fastapi>=0.115,<1" \
@@ -33,6 +85,7 @@ RUN pip install --no-cache-dir \
     "requests>=2.31" \
     "numpy>=1.26" \
     "opencv-python-headless>=4.10,<5" \
+    "onnxruntime==1.20.1" \
     "librosa>=0.10" \
     "soundfile>=0.12" \
     "openai>=1.30" \
