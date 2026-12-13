@@ -2192,8 +2192,8 @@ async def delete_job_history(user=Depends(get_current_user)):
     return {"ok": True, "deleted": len(job_ids), "active_preserved": int(active_count)}
 
 
-@app.get("/api/jobs/{job_id}/media")
-async def stream_job_media(job_id: str, download: bool = Query(False), user=Depends(get_current_user)):
+@app.get("/api/jobs/{job_id}/media-access")
+async def create_job_media_access(job_id: str, user=Depends(get_current_user)):
     row = get_owned_job(user["id"], job_id)
     if not row:
         raise HTTPException(404, "Job not found.")
@@ -2202,7 +2202,53 @@ async def stream_job_media(job_id: str, download: bool = Query(False), user=Depe
     path = Path(row["media_path"] or "")
     try:
         path.resolve().relative_to((JOBS_DIR / job_id).resolve())
-    except ValueError:
+    except (ValueError, OSError):
+        raise HTTPException(404, "Video file not found.")
+    if not path.is_file() or path.suffix.lower() not in (
+        ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".mpeg", ".mpg", ".3gp"
+    ):
+        raise HTTPException(404, "No downloadable video is stored for this job.")
+
+    issued = datetime.now(timezone.utc)
+    media_token = jwt.encode({
+        "sub": user["id"], "job_id": job_id, "scope": "job-media",
+        "iat": issued, "exp": issued + timedelta(hours=12),
+    }, SECRET_KEY, algorithm=JWT_ALGORITHM)
+    media_url = f"/api/jobs/{job_id}/media?media_token={media_token}"
+    return {
+        "media_url": media_url,
+        "download_url": media_url + "&download=1",
+        "expires_in": 43200,
+    }
+
+
+@app.get("/api/jobs/{job_id}/media")
+async def stream_job_media(
+    job_id: str, request: Request, download: bool = Query(False),
+    media_token: str = Query(""),
+):
+    if media_token:
+        try:
+            payload = decode_token(media_token)
+        except Exception:
+            raise HTTPException(401, "The video link has expired. Refresh the job list to get a new one.")
+        if payload.get("scope") != "job-media" or payload.get("job_id") != job_id:
+            raise HTTPException(403, "This video link is not valid for this job.")
+        user = get_user_by_id(payload.get("sub"))
+        if not user:
+            raise HTTPException(401, "The video link is no longer valid.")
+    else:
+        user = await get_current_user(request)
+
+    row = get_owned_job(user["id"], job_id)
+    if not row:
+        raise HTTPException(404, "Job not found.")
+    if row["status"] != "completed":
+        raise HTTPException(409, "The media is available after the job completes.")
+    path = Path(row["media_path"] or "")
+    try:
+        path.resolve().relative_to((JOBS_DIR / job_id).resolve())
+    except (ValueError, OSError):
         raise HTTPException(404, "Video file not found.")
     if not path.is_file() or path.suffix.lower() not in (
         ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".mpeg", ".mpg", ".3gp"
@@ -2213,7 +2259,11 @@ async def stream_job_media(job_id: str, download: bool = Query(False), user=Depe
     safe_name = re.sub(r'[^A-Za-z0-9._-]', '_', path.name)[:180] or "video"
     return FileResponse(
         path, media_type=media_type,
-        headers={"Content-Disposition": f'{disposition}; filename="{safe_name}"'},
+        headers={
+            "Content-Disposition": f'{disposition}; filename="{safe_name}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -2633,12 +2683,76 @@ async function startFromLanding(){const url=$('landingUrl').value.trim();if(!url
 async function startUploadFromLanding(){const file=$('landingFile').files[0];if(!file)return notify('landingMessage','Choose a video or audio file first.','error');if(!token){showAuth('signup');$('authMessage').textContent='Create an account to upload and transcribe this file. Your selected file will remain on this page while you sign in.';return;}await loadWorkspace();switchTab('transcribe');await submitUpload(file);}
 async function submitUrl(){const url=$('videoUrl').value.trim();if(!url)return notify('submitMessage','Paste a URL first.','error');$('submitMessage').textContent='Submitting job…';try{const data=await api('/api/transcribe/url',{method:'POST',body:JSON.stringify({url})});notify('submitMessage',`Accepted · Job ID ${data.job_id}. You can close this page; the server will keep processing.`,'success');switchTab('jobs');await loadJobs();await loadUsage();}catch(e){notify('submitMessage',e.message,'error');}}
 async function submitUpload(sourceFile){const file=sourceFile||$('mediaFile').files[0];if(!file)return notify('submitMessage','Choose an audio or video file.','error');const body=new FormData();body.append('file',file);notify('submitMessage','Uploading media…');try{const data=await api('/api/transcribe/upload',{method:'POST',body});notify('submitMessage',`Upload accepted · Job ID ${data.job_id}. Processing continues after you disconnect.`,'success');switchTab('jobs');await loadJobs();await loadUsage();}catch(e){notify('submitMessage',e.message,'error');}}
-function renderJob(j){const terminal=['completed','failed','cancelled'].includes(j.status);const progress=Number(j.progress||0).toFixed(1);const title=esc(j.url||j.filename||'Media job');const text=j.transcript?'<button class="btn transcript-trigger" type="button" onclick="openTranscript(\''+esc(j.id)+'\')"><i class="ph ph-text-align-left" aria-hidden="true"></i><span>View full transcript</span></button>':'';const segs=(j.segments||[]).slice(0,5).map(s=>'<div class="small">'+Number(s.start).toFixed(1)+'s–'+Number(s.end).toFixed(1)+'s · '+esc(s.text)+'</div>').join('');const actions=terminal?'<button class="btn danger" onclick="deleteJob(\''+esc(j.id)+'\')">Delete job</button>':(j.cancel_requested?'<button class="btn" disabled>Cancellation requested</button>':'<button class="btn danger" onclick="cancelJob(\''+esc(j.id)+'\')">Cancel job</button>');const media=j.media_available&&j.media_url?'<section class="job-media"><div class="small">Downloaded video</div><video controls playsinline preload="metadata" src="'+esc(j.media_url)+'" style="display:block;width:100%;max-height:420px;aspect-ratio:16/9;object-fit:contain;background:#080d0a;border-radius:14px;margin:9px 0"></video><a class="btn" href="'+esc(j.media_url)+'?download=1">Download video</a></section>':'';return '<article class="job" data-id="'+esc(j.id)+'"><div class="jobhead"><div class="grow"><b>'+title+'</b><div class="small">'+esc(j.progress_message||j.stage||'')+'</div></div><span class="pill status">'+esc(j.status)+(j.cancel_requested?' · cancelling':'')+' · '+progress+'%</span></div><div class="bar" style="margin-top:12px"><i style="width:'+progress+'%"></i></div><div class="row job-actions"><button class="btn" onclick="reconnectJob(\''+esc(j.id)+'\')">Refresh status</button>'+actions+'</div>'+(j.error?'<p class="error small">'+esc(j.error)+'</p>':'')+media+segs+text+'</article>';}
+function renderJob(j){const terminal=['completed','failed','cancelled'].includes(j.status);const progress=Number(j.progress||0).toFixed(1);const title=esc(j.url||j.filename||'Media job');const text=j.transcript?'<button class="btn transcript-trigger" type="button" onclick="openTranscript(\''+esc(j.id)+'\')"><i class="ph ph-text-align-left" aria-hidden="true"></i><span>View full transcript</span></button>':'';const segs=(j.segments||[]).slice(0,5).map(s=>'<div class="small">'+Number(s.start).toFixed(1)+'s–'+Number(s.end).toFixed(1)+'s · '+esc(s.text)+'</div>').join('');const actions=terminal?'<button class="btn danger" onclick="deleteJob(\''+esc(j.id)+'\')">Delete job</button>':(j.cancel_requested?'<button class="btn" disabled>Cancellation requested</button>':'<button class="btn danger" onclick="cancelJob(\''+esc(j.id)+'\')">Cancel job</button>');const media=j.media_available&&j.media_url?'<section class="job-media"><div class="small">Downloaded video</div><video data-media-player="'+esc(j.id)+'" controls playsinline preload="metadata" style="display:block;width:100%;max-height:420px;aspect-ratio:16/9;object-fit:contain;background:#080d0a;border-radius:14px;margin:9px 0"></video><a class="btn" data-media-download="'+esc(j.id)+'" href="#" download>Download video</a></section>':'';return '<article class="job" data-id="'+esc(j.id)+'"><div class="jobhead"><div class="grow"><b>'+title+'</b><div class="small">'+esc(j.progress_message||j.stage||'')+'</div></div><span class="pill status">'+esc(j.status)+(j.cancel_requested?' · cancelling':'')+' · '+progress+'%</span></div><div class="bar" style="margin-top:12px"><i style="width:'+progress+'%"></i></div><div class="row job-actions"><button class="btn" onclick="reconnectJob(\''+esc(j.id)+'\')">Refresh status</button>'+actions+'</div>'+(j.error?'<p class="error small">'+esc(j.error)+'</p>':'')+media+segs+text+'</article>';}
 function openTranscript(jobId){const job=lastJobs.find(item=>item.id===jobId);if(!job||typeof job.transcript!=='string'||!job.transcript)return;transcriptReturnFocus=document.activeElement;$('transcriptHeading').textContent='Full transcript';$('transcriptMeta').textContent=job.url||job.filename||'Completed media';$('transcriptContent').textContent=job.transcript;const modal=$('transcriptModal');modal.classList.remove('hidden');modal.setAttribute('aria-hidden','false');document.body.classList.add('transcript-open');$('closeTranscriptButton').focus();}
 function closeTranscript(){const modal=$('transcriptModal');if(modal.classList.contains('hidden'))return;modal.classList.add('hidden');modal.setAttribute('aria-hidden','true');document.body.classList.remove('transcript-open');if(transcriptReturnFocus&&document.contains(transcriptReturnFocus))transcriptReturnFocus.focus();transcriptReturnFocus=null;}
-async function loadJobs(){try{const data=await api('/api/jobs');lastJobs=data.jobs||[];$('jobsList').innerHTML=lastJobs.length?lastJobs.map(renderJob).join(''):'<p class="muted">No jobs yet. Start a transcription above.</p>';}catch(e){$('jobsList').textContent=e.message;}}
-async function refreshActiveJobs(){try{const data=await api('/api/jobs');lastJobs=data.jobs||[];const active=lastJobs.filter(j=>!['completed','failed','cancelled'].includes(j.status));if(active.length){$('jobsList').innerHTML=lastJobs.map(renderJob).join('');}else if(activeTab==='jobs'){$('jobsList').innerHTML=lastJobs.length?lastJobs.map(renderJob).join(''):'<p class="muted">No jobs yet.</p>';}}catch(e){}}
-async function reconnectJob(id){try{const j=await api('/api/jobs/'+encodeURIComponent(id));const index=lastJobs.findIndex(x=>x.id===id);if(index>=0)lastJobs[index]=j;else lastJobs.unshift(j);$('jobsList').innerHTML=lastJobs.map(renderJob).join('');notify('jobsMessage','Reconnected to job '+id+' · '+j.status+' · '+Number(j.progress).toFixed(1)+'%','success');switchTab('jobs');}catch(e){notify('submitMessage',e.message,'error');}}
+const mediaAccessCache=new Map(),mediaAccessPending=new Set();
+function jobRenderSignature(j){return JSON.stringify([j.status,j.progress,j.progress_message,j.stage,j.cancel_requested,j.error,!!j.media_available,j.media_url,j.segments||[],j.transcript||'']);}
+async function ensureMediaAccess(jobId){
+  if(mediaAccessCache.has(jobId)){applyMediaAccess(jobId,mediaAccessCache.get(jobId));return;}
+  if(mediaAccessPending.has(jobId))return;
+  mediaAccessPending.add(jobId);
+  try{
+    const access=await api('/api/jobs/'+encodeURIComponent(jobId)+'/media-access');
+    mediaAccessCache.set(jobId,access);
+    applyMediaAccess(jobId,access);
+  }catch(e){
+    const card=[...$('jobsList').querySelectorAll('.job[data-id]')].find(el=>el.dataset.id===jobId);
+    const note=card&&card.querySelector('.job-media .small');
+    if(note)note.textContent='Video unavailable: '+e.message;
+  }finally{mediaAccessPending.delete(jobId);}
+}
+function applyMediaAccess(jobId,access){
+  const card=[...$('jobsList').querySelectorAll('.job[data-id]')].find(el=>el.dataset.id===jobId);
+  if(!card)return;
+  const player=card.querySelector('video[data-media-player]');
+  const download=card.querySelector('a[data-media-download]');
+  if(player&&player.dataset.mediaReady!=='1'){
+    player.src=access.media_url;
+    player.dataset.mediaReady='1';
+    player.load();
+  }
+  if(download)download.href=access.download_url;
+}
+function renderJobsList(){
+  const root=$('jobsList');
+  if(!lastJobs.length){root.innerHTML='<p class="muted">No jobs yet. Start a transcription above.</p>';return;}
+  const existing=new Map([...root.querySelectorAll(':scope > .job[data-id]')].map(el=>[el.dataset.id,el]));
+  const keep=new Set();
+  lastJobs.forEach((j,index)=>{
+    const id=String(j.id);
+    const signature=jobRenderSignature(j);
+    let card=existing.get(id);
+    if(!card||card.dataset.renderSignature!==signature){
+      // Completed video cards are deliberately left in place across polls so the
+      // browser's active media element and playback position are never reset.
+      if(!(card&&card.querySelector('video[data-media-player]'))){
+        const holder=document.createElement('div');
+        holder.innerHTML=renderJob(j).trim();
+        const next=holder.firstElementChild;
+        next.dataset.renderSignature=signature;
+        if(card)card.replaceWith(next);
+        else root.insertBefore(next,root.children[index]||null);
+        card=next;
+      }else{
+        card.dataset.renderSignature=signature;
+      }
+    }
+    keep.add(id);
+    const target=root.children[index];
+    if(card&&card.parentNode===root&&card!==target){
+      const player=card.querySelector('video[data-media-player]');
+      if(!player||player.paused)root.insertBefore(card,target||null);
+    }
+    if(j.media_available)ensureMediaAccess(id);
+  });
+  [...root.querySelectorAll(':scope > .job[data-id]')].forEach(card=>{
+    if(!keep.has(card.dataset.id))card.remove();
+  });
+}
+async function loadJobs(){try{const data=await api('/api/jobs');lastJobs=data.jobs||[];renderJobsList();}catch(e){$('jobsList').textContent=e.message;}}
+async function refreshActiveJobs(){try{const data=await api('/api/jobs');lastJobs=data.jobs||[];renderJobsList();}catch(e){}}
+async function reconnectJob(id){try{const j=await api('/api/jobs/'+encodeURIComponent(id));const index=lastJobs.findIndex(x=>x.id===id);if(index>=0)lastJobs[index]=j;else lastJobs.unshift(j);renderJobsList();notify('jobsMessage','Reconnected to job '+id+' · '+j.status+' · '+Number(j.progress).toFixed(1)+'%','success');switchTab('jobs');}catch(e){notify('submitMessage',e.message,'error');}}
 async function cancelJob(id){if(!confirm('Cancel this transcription job? A running job will stop at the next safe processing checkpoint.'))return;try{const d=await api('/api/jobs/'+encodeURIComponent(id)+'/cancel',{method:'POST'});notify('jobsMessage',d.status==='cancelled'?'Job cancelled.':'Cancellation requested. The worker is stopping safely.','success');await loadJobs();await loadUsage();}catch(e){notify('submitMessage',e.message,'error');}}
 async function deleteJob(id){if(!confirm('Permanently delete this job and its stored media/transcript?'))return;try{await api('/api/jobs/'+encodeURIComponent(id),{method:'DELETE'});notify('jobsMessage','Job deleted.','success');await loadJobs();}catch(e){notify('submitMessage',e.message,'error');}}
 async function deleteHistory(){if(!confirm('Permanently delete all completed, failed and cancelled jobs in your history? Active jobs will be kept.'))return;try{const d=await api('/api/jobs/history',{method:'DELETE'});notify('jobsMessage',d.deleted+' history item(s) deleted. '+d.active_preserved+' active job(s) kept.','success');await loadJobs();}catch(e){notify('submitMessage',e.message,'error');}}
