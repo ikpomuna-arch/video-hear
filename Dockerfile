@@ -2749,6 +2749,9 @@ function renderJobsList(){
   [...root.querySelectorAll(':scope > .job[data-id]')].forEach(card=>{
     if(!keep.has(card.dataset.id))card.remove();
   });
+  [...root.children].forEach(child=>{
+    if(!child.matches('.job[data-id]'))child.remove();
+  });
 }
 async function loadJobs(){try{const data=await api('/api/jobs');lastJobs=data.jobs||[];renderJobsList();}catch(e){$('jobsList').textContent=e.message;}}
 async function refreshActiveJobs(){try{const data=await api('/api/jobs');lastJobs=data.jobs||[];renderJobsList();}catch(e){}}
