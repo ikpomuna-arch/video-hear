@@ -7,7 +7,8 @@
 # PyTorch/Ultralytics are not copied into the production image.
 FROM python:3.11-slim AS watermark-model-build
 ENV DEBIAN_FRONTEND=noninteractive OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libgomp1 \
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl libgomp1 libgl1 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
     "torch==2.5.1+cpu" "torchvision==0.20.1+cpu"
