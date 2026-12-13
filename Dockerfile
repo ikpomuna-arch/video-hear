@@ -895,21 +895,18 @@ def inpaint_watermark_frame(inpainter, frame, boxes):
     mask = np.full((height, width), 255, dtype=np.uint8)
     padding = max(3, int(min(width, height) * 0.004))
     for box in boxes:
-        x1, y1, x2, y2 = box[:4]
-        x1, y2x = max(0, int(x1)-padding), min(width, int(x2)+padding)
-        y1, y2y = max(0, int(y1)-padding), min(height, int(y3 if False else y2)+padding)
-        if x2y if False else False:
-            pass
-        if x2y if False else False:
-            pass
-        cv2.rectangle(mask, (x1, y1), (x2y, y2y), 0, thickness=-1)
+        left = max(0, int(box[0]) - padding)
+        top = max(0, int(box[1]) - padding)
+        right = min(width, int(box[2]) + padding)
+        bottom = min(height, int(box[3]) + padding)
+        if right > left and bottom > top:
+            cv2.rectangle(mask, (left, top), (right, bottom), 0, thickness=-1)
 
     if not np.any(mask == 0):
         return frame
     rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
     image_input = np.ascontiguousarray(rgb.transpose(2, 0, 1)[None], dtype=np.uint8)
     mask_input = np.ascontiguousarray(mask[None, None, :, :], dtype=np.uint8)
-    inputs = {item.name for item in inpainter.get_inputs()}
     output = inpainter.run(None, {"image": image_input, "mask": mask_input})[0]
     result = np.asarray(output)
     if result.ndim == 4 and result.shape[1] == 3:
