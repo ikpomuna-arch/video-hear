@@ -20,7 +20,21 @@ RUN mkdir -p /models \
     && curl -fL --retry 4 --retry-delay 2 \
        https://huggingface.co/andraniksargsyan/migan/resolve/1538c135034b8cfe7a8472f34d09c8a5a45b17a7/migan_pipeline_v2.onnx \
        -o /models/migan_pipeline_v2.onnx \
-    && echo "6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b  /models/migan_pipeline_v2.onnx" | sha256sum -c -
+    && echo "6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b  /models/migan_pipeline_v2.onnx" | sha256sum -c - \
+    && cat > /models/WATERMARK-MODEL-NOTICES.txt <<'NOTICE_EOF'
+Watermark detection model:
+  mnemic/watermarks_yolov8, watermarks_s_yolov8_v1.pt
+  License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+  Original weights are converted to ONNX for CPU inference in Video Hear.
+  Source: https://huggingface.co/mnemic/watermarks_yolov8
+  License: https://creativecommons.org/licenses/by/4.0/
+
+Inpainting model:
+  MI-GAN, migan_pipeline_v2.onnx, Picsart AI Research
+  License: MIT
+  Source: https://huggingface.co/andraniksargsyan/migan
+  Algorithm: MI-GAN: A Simple Baseline for Image Inpainting on Mobile Devices.
+NOTICE_EOF
 RUN python - <<'PY'
 from pathlib import Path
 import onnxruntime as ort
@@ -47,8 +61,16 @@ inpaint = ort.InferenceSession("/models/migan_pipeline_v2.onnx",
                                sess_options=options, providers=["CPUExecutionProvider"])
 names = {item.name for item in inpaint.get_inputs()}
 assert {"image", "mask"}.issubset(names), names
-print("Watermark AI models passed ONNX CPU smoke checks.")
+import numpy as np
+image = np.full((1, 3, 512, 512), 128, dtype=np.uint8)
+mask = np.full((1, 1, 512, 512), 255, dtype=np.uint8)
+mask[:, :, 220:292, 220:292] = 0
+inpainted = inpaint.run(None, {"image": image, "mask": mask})[0]
+assert inpainted.shape == image.shape, (inpainted.shape, image.shape)
+assert inpainted.dtype == image.dtype, (inpainted.dtype, image.dtype)
+print("Watermark AI models passed ONNX CPU inference smoke checks.")
 print("Detector output:", out[0].shape)
+print("Inpainting output:", inpainted.shape)
 print("Inpainting inputs:", [(x.name, x.type, x.shape) for x in inpaint.get_inputs()])
 PY
 
@@ -73,6 +95,7 @@ WORKDIR /app
 RUN mkdir -p /app/models
 COPY --from=watermark-model-build /models/watermark_detector.onnx /app/models/watermark_detector.onnx
 COPY --from=watermark-model-build /models/migan_pipeline_v2.onnx /app/models/migan_pipeline_v2.onnx
+COPY --from=watermark-model-build /models/WATERMARK-MODEL-NOTICES.txt /app/models/WATERMARK-MODEL-NOTICES.txt
 
 RUN pip install --no-cache-dir \
     "fastapi>=0.115,<1" \
@@ -999,7 +1022,7 @@ def process_watermark_job(job_id):
         # Persistent watermark boxes are applied to every frame in between,
         # so static overlays are removed consistently without running a model
         # prediction on every single frame.
-        detector_stride = max(1, int(round(fps * 0.5)))
+        detector_stride = max(1, int(round(fps * 0.25)))
         cached_detections = []
         frames_since_detection = detector_stride
         last_saved_progress = 0.0
@@ -1010,7 +1033,7 @@ def process_watermark_job(job_id):
             if processed_frames % 5 == 0:
                 check_watermark_cancelled(job_id)
 
-            if frames_since_detection >= detector_stride or not cached_detections:
+            if processed_frames % detector_stride == 0:
                 cached_detections = detect_watermark_boxes(detector, frame)
                 frames_since_detection = 0
             frames_since_detection += 1
@@ -1044,8 +1067,7 @@ def process_watermark_job(job_id):
             try:
                 process.stdin.write(processed.tobytes())
             except (BrokenPipeError, OSError) as exc:
-                error_text = process.stderr.read().decode("utf-8", "replace") if process.stderr else ""
-                raise RuntimeError("The video encoder stopped unexpectedly. " + error_text[-900:]) from exc
+                raise RuntimeError("The video encoder stopped unexpectedly. Try exporting the source as MP4 or WebM.") from exc
 
             processed_frames += 1
             if processed_frames % 5 == 0:
@@ -1064,8 +1086,11 @@ def process_watermark_job(job_id):
         capture.release()
         capture = None
         process.stdin.close()
+        while process.poll() is None:
+            check_watermark_cancelled(job_id)
+            time.sleep(0.5)
         encoder_error = process.stderr.read().decode("utf-8", "replace") if process.stderr else ""
-        return_code = process.wait(timeout=300)
+        return_code = process.wait()
         if return_code != 0:
             raise RuntimeError("The processed video could not be encoded. " + encoder_error[-1200:])
 
@@ -2334,10 +2359,17 @@ def health():
     watermark_active = conn.execute("SELECT COUNT(*) n FROM watermark_jobs WHERE status='processing'").fetchone()["n"]
     conn.close()
     return {
-        "status": "ok", "ok": True, "version": "3.2.0",
+        "status": "ok", "ok": True, "version": "3.3.0",
         "model": WHISPER_MODEL_NAME, "plans": list(PLANS.keys()),
         "queue": {"queued": int(queued), "active": int(active)},
         "watermark_queue": {"queued": int(watermark_queued), "active": int(watermark_active)},
+        "watermark_ai": {
+            "detector": "YOLOv8s watermarks (ONNX CPU)",
+            "inpainting": "MI-GAN mobile (ONNX CPU)",
+            "local_models_ready": (Path("/app/models/watermark_detector.onnx").is_file()
+                                   and Path("/app/models/migan_pipeline_v2.onnx").is_file()),
+            "external_inference_api": False,
+        },
         "stripe_configured": bool(STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET),
         "paystack_configured": bool(PAYSTACK_SECRET_KEY),
         "mcp_endpoint": "/mcp/",
@@ -3422,7 +3454,7 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
       <div class="grow">
         <div class="eyebrow">Video editing</div>
         <h2>Watermark remover</h2>
-        <p class="muted">Upload your video. Video Hear automatically scans for persistent logo and text overlays, then reconstructs detected regions.</p>
+        <p class="muted">Upload your video. Video Hear uses a compact AI detector to locate watermark overlays and a local AI inpainting model to reconstruct those pixels automatically.</p>
       </div>
       <div class="stat" style="min-width:170px">
         <span class="small">Your allowance</span>
@@ -3434,18 +3466,19 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
     <input id="watermarkFile" type="file" class="field" style="margin:7px 0 12px" accept="video/mp4,video/quicktime,video/x-matroska,video/webm,video/x-msvideo,.mp4,.m4v,.mov,.mkv,.webm,.avi,.mpeg,.mpg,.3gp" onchange="loadWatermarkPreview()">
     <div id="watermarkPreviewPanel" class="hidden">
       <video id="watermarkPreview" controls muted playsinline preload="metadata" style="display:block;width:100%;max-width:760px;max-height:420px;aspect-ratio:16/9;object-fit:contain;background:#080d0a;border-radius:14px;margin:12px auto"></video>
-      <p class="small muted">Automatic scanning is enabled. No drawing, selecting or manual marking is required.</p>
+      <p class="small muted">Automatic local AI detection is enabled. No drawing, selecting or manual marking is required. Both models run on Video Hear's CPU servers; your video is not sent to a paid AI inference API.</p>
     </div>
     <label class="row" style="align-items:flex-start;gap:10px;margin:16px 0">
       <input id="watermarkRights" type="checkbox" style="width:auto;margin-top:3px" onchange="updateWatermarkSubmitState()">
-      <span class="small">I own this video or have permission from the rights holder to remove the selected watermark(s).</span>
+      <span class="small">I own this video or have permission from the rights holder to remove its watermark(s).</span>
     </label>
     <button id="watermarkSubmit" class="btn primary" type="button" onclick="submitWatermarkRemoval()" disabled>Remove watermarks</button>
     <p id="watermarkMessage" class="small" role="status" aria-live="polite" style="margin-top:12px"></p>
     <div style="height:1px;background:var(--line);margin:20px 0"></div>
     <h3>Recent watermark removals</h3>
     <div id="watermarkJobsList"><p class="small muted">Your processed videos will appear here.</p></div>
-    <p class="small muted" style="margin-top:14px">Free: one successful or active removal per UTC day. Pro: 100 per month. Scale: 500 per month. Completed files are kept for 7 days. Reconstruction may not be perfect on complex backgrounds or moving marks; output is re-encoded as MP4.</p>
+    <p class="small muted" style="margin-top:14px">Free: one successful removal per UTC day. Pro: 100 per month. Scale: 500 per month. Completed files are kept for 7 days. Detection can miss unusual overlays, and visual artifacts may remain; output is re-encoded as MP4.</p>
+    <p class="small muted">Model credits: <a href="https://huggingface.co/mnemic/watermarks_yolov8" target="_blank" rel="noopener">mnemic's YOLOv8 watermark detector</a> (CC BY 4.0, converted to ONNX) and <a href="https://huggingface.co/andraniksargsyan/migan" target="_blank" rel="noopener">MI-GAN by Picsart AI Research</a> (MIT). The models are bundled locally; no paid AI inference API is required.</p>
   </section>
 
   <section id="tab-jobs" class="glass panel hidden">
