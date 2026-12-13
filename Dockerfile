@@ -203,6 +203,9 @@ GEO_CACHE = {}
 GEO_CACHE_LOCK = threading.Lock()
 GEO_CACHE_TTL = 3600
 WHISPER_MODEL = None
+WATERMARK_AI_LOCK = threading.Lock()
+WATERMARK_DETECTOR_SESSION = None
+WATERMARK_INPAINTER_SESSION = None
 
 
 # ---------------------------------------------------------------------------
@@ -723,69 +726,206 @@ def recover_interrupted_watermark_jobs():
         log.warning("Recovered %s interrupted watermark removal job(s).",len(rows))
 
 
-def detect_watermark_regions(video_path, width, height, duration, job_id=None):
-    """Conservatively detect persistent logo/text-like overlays in sampled frames."""
+def load_watermark_ai_models():
+    """Load the small local ONNX detector and inpainting model once per server process."""
+    global WATERMARK_DETECTOR_SESSION, WATERMARK_INPAINTER_SESSION
+    if WATERMARK_DETECTOR_SESSION is not None and WATERMARK_INPAINTER_SESSION is not None:
+        return WATERMARK_DETECTOR_SESSION, WATERMARK_INPAINTER_SESSION
+    with WATERMARK_AI_LOCK:
+        if WATERMARK_DETECTOR_SESSION is not None and WATERMARK_INPAINTER_SESSION is not None:
+            return WATERMARK_DETECTOR_SESSION, WATERMARK_INPAINTER_SESSION
+        import onnxruntime as ort
+        detector_path = Path("/app/models/watermark_detector.onnx")
+        inpaint_path = Path("/app/models/migan_pipeline_v2.onnx")
+        if not detector_path.is_file() or not inpaint_path.is_file():
+            raise RuntimeError("The local watermark AI models are missing from this deployment. Redeploy Video Hear.")
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 1
+        options.inter_op_num_threads = 1
+        options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        WATERMARK_DETECTOR_SESSION = ort.InferenceSession(
+            str(detector_path), sess_options=options, providers=["CPUExecutionProvider"]
+        )
+        WATERMARK_INPAINTER_SESSION = ort.InferenceSession(
+            str(inpaint_path), sess_options=options, providers=["CPUExecutionProvider"]
+        )
+        detector_input = WATERMARK_DETECTOR_SESSION.get_inputs()[0]
+        if detector_input.type != "tensor(float)" or len(detector_input.shape) != 4:
+            raise RuntimeError("The local watermark detector has an unsupported ONNX input format.")
+        inpaint_inputs = {item.name: item for item in WATERMARK_INPAINTER_SESSION.get_inputs()}
+        if not {"image", "mask"}.issubset(inpaint_inputs):
+            raise RuntimeError("The local MI-GAN model has an unsupported ONNX input format.")
+        return WATERMARK_DETECTOR_SESSION, WATERMARK_INPAINTER_SESSION
+
+
+def _box_iou(a, b):
+    x1, y1 = max(a[0], b[0]), max(a[1], b[1])
+    x2, y2 = min(a[2], b[2]), min(a[3], b[3])
+    if x2 <= x1 or y2 <= y1:
+        return 0.0
+    intersection = (x2 - x1) * (y2 - y1)
+    area_a = max(0, a[2] - a[0]) * max(0, a[3] - a[1])
+    area_b = max(0, b[2] - b[0]) * max(0, b[3] - b[1])
+    return intersection / max(1.0, area_a + area_b - intersection)
+
+
+def detect_watermark_boxes(detector, frame, confidence=0.22):
+    """Run the watermark-specific YOLOv8s detector on one BGR frame."""
+    import cv2
+    import numpy as np
+
+    original_h, original_w = frame.shape[:2]
+    model_input = detector.get_inputs()[0]
+    input_h = int(model_input.shape[2]) if isinstance(model_input.shape[2], int) else 640
+    input_w = int(model_input.shape[3]) if isinstance(model_input.shape[3], int) else 640
+    scale = min(input_w / max(1, original_w), input_h / max(1, original_h))
+    resized_w = max(1, int(round(original_w * scale)))
+    resized_h = max(1, int(round(original_h * scale)))
+    resized = cv2.resize(frame, (resized_w, resized_h), interpolation=cv2.INTER_LINEAR)
+    pad_x = (input_w - resized_w) // 2
+    pad_y = (input_h - resized_h) // 2
+    canvas = np.full((input_h, input_w, 3), 114, dtype=np.uint8)
+    canvas[pad_y:pad_y+resized_h, pad_x:pad_x+resized_w] = resized
+    rgb = cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
+    blob = np.ascontiguousarray(rgb.transpose(2, 0, 1)[None], dtype=np.float32) / 255.0
+    raw = detector.run(None, {model_input.name: blob})[0]
+    predictions = np.asarray(raw)
+    if predictions.ndim == 3:
+        predictions = predictions[0]
+    if predictions.ndim != 2:
+        raise RuntimeError("The watermark detector returned an unexpected tensor shape.")
+    if predictions.shape[0] < predictions.shape[1] and predictions.shape[0] <= 128:
+        predictions = predictions.T
+    if predictions.shape[1] < 5:
+        raise RuntimeError("The watermark detector returned no class confidence values.")
+
+    scores = predictions[:, 4:].max(axis=1)
+    selected = np.where(scores >= float(confidence))[0]
+    if selected.size == 0:
+        return []
+    candidates = []
+    frame_area = float(original_w * original_h)
+    for index in selected:
+        cx, cy, bw, bh = (float(v) for v in predictions[index, :4])
+        x1 = int(round((cx - bw / 2 - pad_x) / scale))
+        y1 = int(round((cy - bh / 2 - pad_y) / scale))
+        x2 = int(round((cx + bw / 2 - pad_x) / scale))
+        y2 = int(round((cy + bh / 2 - pad_y) / scale))
+        x1, y1 = max(0, x1), max(0, y1)
+        x2, y2 = min(original_w, x2), min(original_h, y2)
+        area = max(0, x2-x1) * max(0, y2-y1)
+        if x2-x1 < 5 or y2-y1 < 5 or area < frame_area * 0.00001 or area > frame_area * 0.40:
+            continue
+        candidates.append((x1, y1, x2, y2, float(scores[index])))
+
+    candidates.sort(key=lambda item: item[4], reverse=True)
+    kept = []
+    for candidate in candidates:
+        if all(_box_iou(candidate[:4], other[:4]) < 0.45 for other in kept):
+            kept.append(candidate)
+        if len(kept) >= 20:
+            break
+    return kept
+
+
+def detect_persistent_watermark_regions(video_path, duration, job_id, detector):
+    """Find fixed overlays from sampled frames; frame-level detection also catches moving marks."""
     import cv2
     import numpy as np
 
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
-        raise RuntimeError("Automatic watermark scan could not open this video.")
-    sample_times = sorted(set(min(max(duration*f, 0.0), max(duration-0.05, 0.0))
-                              for f in (0.08,0.2,0.34,0.48,0.62,0.76,0.9)))
-    edges = []
+        raise RuntimeError("The automatic watermark scan could not open this video.")
+    fractions = (0.07, 0.18, 0.30, 0.42, 0.54, 0.66, 0.78, 0.90)
+    sample_times = sorted(set(min(max(duration*f, 0.0), max(duration-0.02, 0.0)) for f in fractions))
+    groups = []
     try:
         for index, seconds in enumerate(sample_times):
-            if job_id:
-                check_watermark_cancelled(job_id)
-                update_watermark_job(job_id,progress=1+index*0.35,
-                    progress_message="Automatically scanning video for watermark overlays")
-            cap.set(cv2.CAP_PROP_POS_MSEC,seconds*1000)
-            ok,frame=cap.read()
+            check_watermark_cancelled(job_id)
+            cap.set(cv2.CAP_PROP_POS_MSEC, seconds * 1000.0)
+            ok, frame = cap.read()
             if not ok or frame is None:
                 continue
-            target_w=min(960,width)
-            target_h=max(1,round(height*target_w/width))
-            gray=cv2.cvtColor(cv2.resize(frame,(target_w,target_h)),cv2.COLOR_BGR2GRAY)
-            edges.append(cv2.Canny(cv2.GaussianBlur(gray,(3,3),0),65,150))
+            update_watermark_job(
+                job_id, progress=1.0 + (index + 1) * 0.45,
+                progress_message="AI watermark detector scanning video frames",
+            )
+            detections = detect_watermark_boxes(detector, frame)
+            for detection in detections:
+                match = None
+                for group in groups:
+                    if _box_iou(detection[:4], group["box"]) >= 0.25:
+                        match = group
+                        break
+                if match is None:
+                    groups.append({
+                        "box": list(detection[:4]), "boxes": [detection[:4]],
+                        "scores": [detection[4]], "samples": {index},
+                    })
+                else:
+                    match["boxes"].append(detection[:4])
+                    match["scores"].append(detection[4])
+                    match["samples"].add(index)
+                    values = np.asarray(match["boxes"], dtype=np.float32)
+                    median = np.median(values, axis=0).astype(int).tolist()
+                    match["box"] = median
     finally:
         cap.release()
-    if len(edges)<3:
-        raise RuntimeError("Automatic detection needs at least three readable frames. Try an MP4 video.")
+
+    persistent = []
+    minimum_votes = 2 if len(sample_times) >= 3 else 1
+    for group in groups:
+        if len(group["samples"]) < minimum_votes:
+            continue
+        values = np.asarray(group["boxes"], dtype=np.float32)
+        x1, y1, x2, y2 = np.median(values, axis=0).astype(int).tolist()
+        persistent.append((x1, y1, x2, y2, float(np.mean(group["scores"]))))
+    return persistent[:20]
+
+
+def inpaint_watermark_frame(inpainter, frame, boxes):
+    """Use MI-GAN's mobile ONNX pipeline; its mask uses 0=erase and 255=keep."""
+    import cv2
     import numpy as np
-    persistence=np.mean(np.stack(edges,axis=0)>0,axis=0)
-    stable=(persistence>=0.72).astype("uint8")*255
-    h,w=stable.shape[:2]
-    kernel=cv2.getStructuringElement(cv2.MORPH_RECT,(3,3))
-    stable=cv2.morphologyEx(stable,cv2.MORPH_CLOSE,kernel,iterations=2)
-    count,labels,stats,_=cv2.connectedComponentsWithStats(stable,connectivity=8)
-    candidates=[]
-    for label in range(1,count):
-        x,y,bw,bh,area=(int(v) for v in stats[label])
-        if bw<max(9,int(w*0.012)) or bh<max(7,int(h*0.009)):
-            continue
-        if bw>int(w*0.28) or bh>int(h*0.16) or area>int(w*h*0.012):
-            continue
-        near_edge=(x<w*0.24 or y<h*0.22 or x+bw>w*0.76 or y+bh>h*0.78)
-        if not near_edge or float(np.mean(persistence[y:y+bh,x:x+bw]))<0.76:
-            continue
-        px,py=max(3,int(bw*0.16)),max(3,int(bh*0.2))
-        candidates.append([max(0,x-px),max(0,y-py),min(w,x+bw+px),min(h,y+bh+py)])
-    if not candidates:
-        raise RuntimeError("Automatic detection could not confidently identify a persistent watermark. "
-            "No video was altered. Moving, animated, full-frame or scene-integrated marks may not be detected.")
-    merged=[]
-    for box in sorted(candidates,key=lambda b:(b[1],b[0])):
-        match=next((m for m in merged if not (box[0]>m[2]+12 or box[2]<m[0]-12 or box[1]>m[3]+12 or box[3]<m[1]-12)),None)
-        if match:
-            match[0],match[1]=min(match[0],box[0]),min(match[1],box[1])
-            match[2],match[3]=max(match[2],box[2]),max(match[3],box[3])
-        else:
-            merged.append(box)
-    sx,sy=width/w,height/h
-    return [{"x":x0*sx/width,"y":y0*sy/height,
-             "w":(x1-x0)*sx/width,"h":(y1-y0)*sy/height}
-            for x0,y0,x1,y1 in merged[:20]]
+
+    height, width = frame.shape[:2]
+    if not boxes:
+        return frame
+    mask = np.full((height, width), 255, dtype=np.uint8)
+    padding = max(3, int(min(width, height) * 0.004))
+    for box in boxes:
+        x1, y1, x2, y2 = box[:4]
+        x1, y2x = max(0, int(x1)-padding), min(width, int(x2)+padding)
+        y1, y2y = max(0, int(y1)-padding), min(height, int(y3 if False else y2)+padding)
+        if x2y if False else False:
+            pass
+        if x2y if False else False:
+            pass
+        cv2.rectangle(mask, (x1, y1), (x2y, y2y), 0, thickness=-1)
+
+    if not np.any(mask == 0):
+        return frame
+    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    image_input = np.ascontiguousarray(rgb.transpose(2, 0, 1)[None], dtype=np.uint8)
+    mask_input = np.ascontiguousarray(mask[None, None, :, :], dtype=np.uint8)
+    inputs = {item.name for item in inpainter.get_inputs()}
+    output = inpainter.run(None, {"image": image_input, "mask": mask_input})[0]
+    result = np.asarray(output)
+    if result.ndim == 4 and result.shape[1] == 3:
+        result = result[0].transpose(1, 2, 0)
+    elif result.ndim == 4 and result.shape[-1] == 3:
+        result = result[0]
+    else:
+        raise RuntimeError("The local MI-GAN model returned an unexpected image shape.")
+    if result.dtype != np.uint8:
+        result = np.clip(result, 0, 255).astype(np.uint8)
+    restored = cv2.cvtColor(result, cv2.COLOR_RGB2BGR)
+    # Preserve original pixels outside the model's removal mask.
+    removed = mask == 0
+    merged = frame.copy()
+    merged[removed] = restored[removed]
+    return merged
 
 
 def process_watermark_job(job_id):
