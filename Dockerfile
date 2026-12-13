@@ -2506,13 +2506,17 @@ async def submit_watermark_removal(
         raise HTTPException(400,"Upload a supported video file: MP4, MOV, MKV, WebM, AVI or M4V.")
     plan=PLANS[user_plan(user)]
     max_bytes=int(plan["max_upload_mb"])*1024*1024
-    job_id=reserve_watermark_job(user,clean_masks)
+    try:
+        job_id=reserve_watermark_job(user,clean_masks)
+    except Exception:
+        await file.close()
+        raise
     job_dir=WATERMARK_DIR/job_id
-    job_dir.mkdir(parents=True,exist_ok=True)
     input_path=job_dir/("original"+suffix)
     output_path=job_dir/"watermark-removed.mp4"
     total=0
     try:
+        job_dir.mkdir(parents=True,exist_ok=True)
         with open(input_path,"wb") as destination:
             while True:
                 chunk=await file.read(1024*1024)
@@ -3308,6 +3312,9 @@ async function loadWatermarkJobs(){
       if(['completed','failed','cancelled','expired'].includes(j.status))controls+='<button class="btn" type="button" onclick="deleteWatermarkJob(\''+id+'\')">Delete</button>';
       return '<div class="job" style="margin:10px 0"><div class="jobhead"><div class="grow"><b>'+name+'</b><div class="small">'+esc(j.progress_message||'')+'</div></div><span class="pill status">'+state+'</span></div>'+(j.error?'<p class="small error">'+esc(j.error)+'</p>':'')+'<div class="row job-actions">'+controls+'</div></div>';
     }).join(''):'<p class="small muted">No watermark removals yet.</p>';
+    const active=jobs.some(j=>['uploading','queued','processing'].includes(j.status));
+    if(active&&!watermarkPollTimer)watermarkPollTimer=setInterval(()=>{loadWatermarkJobs();loadWatermarkUsage();},2500);
+    if(!active&&watermarkPollTimer){clearInterval(watermarkPollTimer);watermarkPollTimer=null;}
   }catch(e){$('watermarkJobsList').textContent=e.message;}
 }
 async function downloadWatermarkJob(id){
@@ -3327,22 +3334,17 @@ async function deleteWatermarkJob(id){
   catch(e){notify('watermarkMessage',e.message,'error');}
 }
 async function pollWatermarkJob(id){
-  if(watermarkPollTimer)clearInterval(watermarkPollTimer);
   const check=async()=>{
     try{
       const job=await api('/api/watermark/jobs/'+encodeURIComponent(id));
       notify('watermarkMessage',job.progress_message+' · '+Number(job.progress||0).toFixed(0)+'%');
       await loadWatermarkJobs();await loadWatermarkUsage();
-      if(['completed','failed','cancelled','expired'].includes(job.status)){
-        clearInterval(watermarkPollTimer);watermarkPollTimer=null;
-        if(job.status==='completed')notify('watermarkMessage','Watermark removal completed. Download your cleaned MP4 below.','success');
-        else if(job.status==='failed')notify('watermarkMessage',job.error||'Watermark removal failed.','error');
-        else notify('watermarkMessage','Watermark removal '+job.status+'.');
-      }
+      if(job.status==='completed')notify('watermarkMessage','Watermark removal completed. Download your cleaned MP4 below.','success');
+      else if(job.status==='failed')notify('watermarkMessage',job.error||'Watermark removal failed.','error');
     }catch(e){notify('watermarkMessage',e.message,'error');}
   };
-  watermarkPollTimer=setInterval(check,2500);
   await check();
+  if(!watermarkPollTimer)watermarkPollTimer=setInterval(()=>{loadWatermarkJobs();loadWatermarkUsage();},2500);
 }
 async function submitWatermarkRemoval(){
   const file=$('watermarkFile').files[0];
