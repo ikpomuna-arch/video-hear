@@ -106,7 +106,7 @@ RUN pip install --no-cache-dir \
     "python-multipart>=0.0.9" \
     "pydantic>=2.6,<3" \
     "requests>=2.31" \
-    "numpy>=1.26" \
+    "numpy>=1.26,<2" \
     "opencv-python-headless>=4.10,<5" \
     "onnxruntime==1.20.1" \
     "librosa>=0.10" \
@@ -1018,13 +1018,10 @@ def process_watermark_job(job_id):
             bufsize=0,
         )
 
-        # The compact detector runs at approximately 2 scans per second.
-        # Persistent watermark boxes are applied to every frame in between,
-        # so static overlays are removed consistently without running a model
-        # prediction on every single frame.
+        # The compact detector scans four times per second. Persistent boxes
+        # are applied to every frame between scans for consistent reconstruction.
         detector_stride = max(1, int(round(fps * 0.25)))
         cached_detections = []
-        frames_since_detection = detector_stride
         last_saved_progress = 0.0
         last_cancel_check = 0
         frame = first_frame
@@ -1035,8 +1032,6 @@ def process_watermark_job(job_id):
 
             if processed_frames % detector_stride == 0:
                 cached_detections = detect_watermark_boxes(detector, frame)
-                frames_since_detection = 0
-            frames_since_detection += 1
 
             # Merge persistent clip-level matches with current local AI detections.
             merged_boxes = [tuple(box[:4]) for box in persistent_boxes]
