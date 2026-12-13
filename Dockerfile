@@ -11,6 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
     "torch==2.5.1+cpu" "torchvision==0.20.1+cpu"
+RUN pip install --no-cache-dir "numpy==1.26.4"
 RUN pip install --no-cache-dir "ultralytics==8.3.0" "onnx==1.17.0" "onnxruntime==1.20.1"
 RUN mkdir -p /models \
     && curl -fL --retry 4 --retry-delay 2 \
@@ -88,7 +89,7 @@ ENV PYTHONUNBUFFERED=1 \
     ALLOW_DEMO_BILLING=false
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg ca-certificates curl fonts-inter \
+    ffmpeg ca-certificates curl fonts-inter libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -1015,7 +1016,7 @@ def process_watermark_job(job_id):
         process = subprocess.Popen(
             command, stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-            bufsize=0,
+            bufsize=1024 * 1024,
         )
 
         # The compact detector scans four times per second. Persistent boxes
