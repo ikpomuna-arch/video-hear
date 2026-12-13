@@ -1059,19 +1059,42 @@ def cleanup_expired_media():
     cutoff = time.time() - 7 * 86400
     conn = get_db()
     rows = conn.execute(
-        "SELECT id FROM jobs WHERE status IN ('completed','failed','cancelled') AND completed_at IS NOT NULL AND completed_at<?",
+        "SELECT id,status,media_path FROM jobs WHERE status IN ('completed','failed','cancelled') AND completed_at IS NOT NULL AND completed_at<?",
         (cutoff,),
     ).fetchall()
     conn.close()
     removed = 0
     for row in rows:
         folder = JOBS_DIR / row["id"]
-        if folder.exists():
-            import shutil
+        if not folder.exists():
+            continue
+        import shutil
+        retained_video = None
+        if row["status"] == "completed" and row["media_path"]:
+            candidate = Path(row["media_path"])
+            try:
+                candidate.resolve().relative_to(folder.resolve())
+                if candidate.is_file() and candidate.suffix.lower() in (
+                    ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".mpeg", ".mpg", ".3gp"
+                ):
+                    retained_video = candidate
+            except (ValueError, OSError):
+                pass
+        if retained_video:
+            for child in folder.iterdir():
+                if child != retained_video:
+                    if child.is_dir():
+                        shutil.rmtree(child, ignore_errors=True)
+                    else:
+                        try:
+                            child.unlink()
+                        except OSError:
+                            pass
+        else:
             shutil.rmtree(folder, ignore_errors=True)
             removed += 1
     if removed:
-        log.info("Removed %s expired media work folders.", removed)
+        log.info("Removed %s expired media work folders; retained completed video files.", removed)
 
 
 async def worker_loop():
