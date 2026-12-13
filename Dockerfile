@@ -3277,6 +3277,28 @@ async function loadWatermarkUsage(){
     updateWatermarkSubmitState();
   }catch(e){$('watermarkUsageHint').textContent=e.message;}
 }
+function loadWatermarkPreview(){
+  const file=$('watermarkFile').files[0],video=$('watermarkPreview');
+  if(watermarkPreviewObjectUrl)URL.revokeObjectURL(watermarkPreviewObjectUrl);
+  if(!file){
+    video.removeAttribute('src');
+    $('watermarkPreviewPanel').classList.add('hidden');
+    updateWatermarkSubmitState();
+    return;
+  }
+  watermarkPreviewObjectUrl=URL.createObjectURL(file);
+  video.src=watermarkPreviewObjectUrl;
+  $('watermarkPreviewPanel').classList.remove('hidden');
+  video.onloadedmetadata=()=>{video.style.aspectRatio=video.videoWidth+' / '+video.videoHeight;};
+  video.onerror=()=>notify('watermarkMessage','This browser cannot preview the selected format. The server may still be able to process it.','error');
+  updateWatermarkSubmitState();
+}
+function updateWatermarkSubmitState(){
+  const file=$('watermarkFile')&&$('watermarkFile').files[0];
+  const agreed=$('watermarkRights')&&$('watermarkRights').checked;
+  const valid=!!(file&&agreed&&watermarkRemaining>0);
+  if($('watermarkSubmit'))$('watermarkSubmit').disabled=!valid;
+}
 async function loadWatermarkJobs(){
   try{
     const data=await api('/api/watermark/jobs');
