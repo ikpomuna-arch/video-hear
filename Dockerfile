@@ -302,9 +302,11 @@ def init_db():
             duration REAL DEFAULT 0, width INTEGER DEFAULT 0, height INTEGER DEFAULT 0,
             progress REAL DEFAULT 0, progress_message TEXT DEFAULT 'Waiting for a worker',
             error TEXT, cancel_requested INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0,
-            created_at REAL NOT NULL, updated_at REAL NOT NULL, started_at REAL, completed_at REAL
+            created_at REAL NOT NULL, updated_at REAL NOT NULL, started_at REAL, completed_at REAL,
+            quota_consumed INTEGER DEFAULT 0
         )
     """)
+    ensure_columns(conn, "watermark_jobs", {"quota_consumed": "INTEGER DEFAULT 0"})
     conn.execute("CREATE INDEX IF NOT EXISTS idx_watermark_user_created ON watermark_jobs(user_id, created_at DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_watermark_queue ON watermark_jobs(status, created_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_user_created ON jobs(user_id, created_at DESC)")
@@ -491,7 +493,7 @@ def watermark_usage_snapshot(user):
     conn = get_db()
     used = conn.execute(
         """SELECT COUNT(*) AS n FROM watermark_jobs WHERE user_id=? AND created_at>=?
-           AND status IN ('uploading','queued','processing','completed')""",
+           AND (quota_consumed=1 OR status IN ('uploading','queued','processing'))""",
         (user["id"], period_start),
     ).fetchone()["n"]
     active = conn.execute(
@@ -515,7 +517,7 @@ def reserve_watermark_job(user, masks):
     conn.execute("BEGIN IMMEDIATE")
     used = conn.execute(
         """SELECT COUNT(*) AS n FROM watermark_jobs WHERE user_id=? AND created_at>=?
-           AND status IN ('uploading','queued','processing','completed')""",
+           AND (quota_consumed=1 OR status IN ('uploading','queued','processing'))""",
         (user["id"], period_start),
     ).fetchone()["n"]
     active = conn.execute(
@@ -592,7 +594,7 @@ def probe_watermark_video(path):
 
 def update_watermark_job(job_id, **fields):
     allowed = {"status","input_path","output_path","filename","duration","width","height","progress",
-               "progress_message","error","cancel_requested","attempts","started_at","completed_at"}
+               "progress_message","error","cancel_requested","attempts","started_at","completed_at","quota_consumed"}
     fields = {key:value for key,value in fields.items() if key in allowed}
     if not fields:
         return
@@ -736,7 +738,7 @@ def process_watermark_job(job_id):
         if not output.is_file() or output.stat().st_size<1024:
             raise RuntimeError("The cleaned video could not be created.")
         update_watermark_job(job_id,status="completed",progress=100,
-            progress_message="Watermark removal completed",error=None,completed_at=time.time(),cancel_requested=0)
+            progress_message="Watermark removal completed",error=None,completed_at=time.time(),cancel_requested=0,quota_consumed=1)
         log.info("Watermark removal job %s completed.",job_id)
     except JobCancelled:
         if process and process.poll() is None:
@@ -2484,7 +2486,7 @@ async def watermark_usage(user=Depends(get_current_user)):
 @app.get("/api/watermark/jobs")
 async def list_watermark_jobs(user=Depends(get_current_user)):
     conn=get_db()
-    rows=conn.execute("SELECT * FROM watermark_jobs WHERE user_id=? ORDER BY created_at DESC LIMIT 12",(user["id"],)).fetchall()
+    rows=conn.execute("SELECT * FROM watermark_jobs WHERE user_id=? AND status!='deleted' ORDER BY created_at DESC LIMIT 12",(user["id"],)).fetchall()
     conn.close()
     return {"jobs":[watermark_job_payload(row) for row in rows]}
 
@@ -2592,7 +2594,8 @@ async def delete_watermark_job(job_id: str,user=Depends(get_current_user)):
     if row["status"] in ("uploading","queued","processing"):
         conn.close()
         raise HTTPException(409,"Cancel this removal and wait for it to stop before deleting it.")
-    conn.execute("DELETE FROM watermark_jobs WHERE id=? AND user_id=?",(job_id,user["id"]))
+    conn.execute("UPDATE watermark_jobs SET status='deleted',input_path=NULL,output_path=NULL,progress_message='Deleted by user',updated_at=? WHERE id=? AND user_id=?",
+                 (time.time(),job_id,user["id"]))
     conn.commit()
     conn.close()
     import shutil
@@ -3141,7 +3144,7 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
 
 <script>
 let token=localStorage.getItem('vh_token')||'',currentUser=null,authMode='signup',activeTab='transcribe',pollTimer=null,lastJobs=[],transcriptReturnFocus=null;
-let watermarkPollTimer=null,watermarkMasks=[],watermarkDrawing=null,watermarkDrawMode=false,watermarkPreviewObjectUrl=null;
+let watermarkPollTimer=null,watermarkMasks=[],watermarkDrawing=null,watermarkDrawMode=false,watermarkPreviewObjectUrl=null,watermarkRemaining=0;
 const $=id=>document.getElementById(id);
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function notify(id,msg,cls=''){const el=$(id);if(el){el.textContent=msg;el.className='small '+cls;}}
@@ -3204,7 +3207,9 @@ async function loadWatermarkUsage(){
   try{
     const data=await api('/api/watermark/usage');
     $('watermarkUsageCount').textContent=data.used+' / '+data.limit;
+    watermarkRemaining=Number(data.remaining||0);
     $('watermarkUsageHint').textContent=data.plan==='free'?'Free · resets '+data.reset_label:data.plan.toUpperCase()+' · '+data.period;
+    updateWatermarkSubmitState();
   }catch(e){$('watermarkUsageHint').textContent=e.message;}
 }
 function watermarkCanvasPoint(event){
@@ -3262,7 +3267,7 @@ function undoWatermarkArea(){if(watermarkMasks.length){watermarkMasks.pop();rend
 function updateWatermarkSubmitState(){
   const file=$('watermarkFile')&&$('watermarkFile').files[0];
   const agreed=$('watermarkRights')&&$('watermarkRights').checked;
-  const valid=!!(file&&watermarkMasks.length&&agreed&&$('watermarkCanvas').width);
+  const valid=!!(file&&watermarkMasks.length&&agreed&&$('watermarkCanvas').width&&watermarkRemaining>0);
   if($('watermarkSubmit'))$('watermarkSubmit').disabled=!valid;
 }
 $('watermarkCanvas').addEventListener('pointerdown',event=>{
@@ -3336,9 +3341,8 @@ async function pollWatermarkJob(id){
       }
     }catch(e){notify('watermarkMessage',e.message,'error');}
   };
-  await check();
-  if(watermarkPollTimer===null) return;
   watermarkPollTimer=setInterval(check,2500);
+  await check();
 }
 async function submitWatermarkRemoval(){
   const file=$('watermarkFile').files[0];
@@ -3351,7 +3355,7 @@ async function submitWatermarkRemoval(){
   try{
     const data=await api('/api/watermark/remove',{method:'POST',body});
     notify('watermarkMessage','Upload complete. Watermark removal is queued.','success');
-    await loadWatermarkUsage();await loadWatermarkJobs();button.textContent='Remove watermarks';
+    await loadWatermarkUsage();await loadWatermarkJobs();button.textContent='Remove watermarks';updateWatermarkSubmitState();
     pollWatermarkJob(data.job_id);
   }catch(e){notify('watermarkMessage',e.message,'error');button.textContent='Remove watermarks';updateWatermarkSubmitState();}
 }
