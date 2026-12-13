@@ -32,9 +32,30 @@ Watermark detection model:
 
 Inpainting model:
   MI-GAN, migan_pipeline_v2.onnx, Picsart AI Research
-  License: MIT
   Source: https://huggingface.co/andraniksargsyan/migan
   Algorithm: MI-GAN: A Simple Baseline for Image Inpainting on Mobile Devices.
+
+MIT License
+
+Copyright (c) 2024 Picsart AI Research (PAIR)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 NOTICE_EOF
 RUN python - <<'PY'
 from pathlib import Path
@@ -1818,19 +1839,34 @@ def cleanup_expired_media():
 async def worker_loop():
     log.info("Video Hear durable worker started.")
     last_cleanup = 0.0
+    watermark_turn = True
     while True:
         if time.time() - last_cleanup > 3600:
             await asyncio.to_thread(cleanup_expired_media)
             last_cleanup = time.time()
-        watermark_job_id = claim_next_watermark_job()
-        if watermark_job_id:
-            await asyncio.to_thread(process_watermark_job, watermark_job_id)
-            continue
-        job_id = claim_next_job()
-        if not job_id:
-            await asyncio.sleep(0.8)
-            continue
-        await asyncio.to_thread(process_job, job_id)
+        if watermark_turn:
+            watermark_job_id = claim_next_watermark_job()
+            if watermark_job_id:
+                await asyncio.to_thread(process_watermark_job, watermark_job_id)
+                watermark_turn = False
+                continue
+            job_id = claim_next_job()
+            if job_id:
+                await asyncio.to_thread(process_job, job_id)
+                watermark_turn = True
+                continue
+        else:
+            job_id = claim_next_job()
+            if job_id:
+                await asyncio.to_thread(process_job, job_id)
+                watermark_turn = True
+                continue
+            watermark_job_id = claim_next_watermark_job()
+            if watermark_job_id:
+                await asyncio.to_thread(process_watermark_job, watermark_job_id)
+                watermark_turn = False
+                continue
+        await asyncio.sleep(0.8)
 
 
 # ---------------------------------------------------------------------------
