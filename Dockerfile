@@ -705,7 +705,7 @@ def detect_watermark_regions(video_path, width, height, duration, job_id=None):
     h,w=stable.shape[:2]
     kernel=cv2.getStructuringElement(cv2.MORPH_RECT,(3,3))
     stable=cv2.morphologyEx(stable,cv2.MORPH_CLOSE,kernel,iterations=2)
-    count,labels,stats,_=cv2.connectedComponentsWithStats(stable,8)
+    count,labels,stats,_=cv2.connectedComponentsWithStats(stable,connectivity=8)
     candidates=[]
     for label in range(1,count):
         x,y,bw,bh,area=(int(v) for v in stats[label])
