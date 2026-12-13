@@ -3209,7 +3209,7 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
 
 <script>
 let token=localStorage.getItem('vh_token')||'',currentUser=null,authMode='signup',activeTab='transcribe',pollTimer=null,lastJobs=[],transcriptReturnFocus=null;
-let watermarkPollTimer=null,watermarkMasks=[],watermarkDrawing=null,watermarkDrawMode=false,watermarkPreviewObjectUrl=null,watermarkRemaining=0;
+let watermarkPollTimer=null,watermarkPreviewObjectUrl=null,watermarkRemaining=0;
 const $=id=>document.getElementById(id);
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function notify(id,msg,cls=''){const el=$(id);if(el){el.textContent=msg;el.className='small '+cls;}}
@@ -3277,84 +3277,6 @@ async function loadWatermarkUsage(){
     updateWatermarkSubmitState();
   }catch(e){$('watermarkUsageHint').textContent=e.message;}
 }
-function watermarkCanvasPoint(event){
-  const canvas=$('watermarkCanvas'),rect=canvas.getBoundingClientRect();
-  return {x:Math.max(0,Math.min(canvas.width,(event.clientX-rect.left)*canvas.width/rect.width)),
-          y:Math.max(0,Math.min(canvas.height,(event.clientY-rect.top)*canvas.height/rect.height))};
-}
-function renderWatermarkMasks(){
-  const canvas=$('watermarkCanvas'),ctx=canvas.getContext('2d');
-  if(!canvas.width||!canvas.height)return;
-  ctx.clearRect(0,0,canvas.width,canvas.height);
-  watermarkMasks.forEach((m,i)=>{
-    const x=m.x*canvas.width,y=m.y*canvas.height,w=m.w*canvas.width,h=m.h*canvas.height;
-    ctx.fillStyle='rgba(33,190,135,.18)';ctx.fillRect(x,y,w,h);
-    ctx.strokeStyle='#39d9a4';ctx.lineWidth=Math.max(2,canvas.width/700);ctx.strokeRect(x,y,w,h);
-    ctx.fillStyle='#39d9a4';ctx.font='bold '+Math.max(14,canvas.width/55)+'px sans-serif';
-    ctx.fillText('Area '+(i+1),x+5,Math.max(18,y-7));
-  });
-  if(watermarkDrawing){
-    const x=Math.min(watermarkDrawing.x,watermarkDrawing.currentX),y=Math.min(watermarkDrawing.y,watermarkDrawing.currentY);
-    const w=Math.abs(watermarkDrawing.currentX-watermarkDrawing.x),h=Math.abs(watermarkDrawing.currentY-watermarkDrawing.y);
-    ctx.fillStyle='rgba(33,190,135,.18)';ctx.fillRect(x,y,w,h);
-    ctx.strokeStyle='#ffffff';ctx.lineWidth=Math.max(2,canvas.width/700);ctx.setLineDash([8,6]);ctx.strokeRect(x,y,w,h);ctx.setLineDash([]);
-  }
-  $('watermarkMasksList').innerHTML=watermarkMasks.length?watermarkMasks.map((m,i)=>'<div class="row" style="justify-content:space-between;margin:5px 0"><span>Watermark area '+(i+1)+'</span><button class="btn danger" type="button" onclick="removeWatermarkArea('+i+')">Remove</button></div>').join(''):'No areas marked yet.';
-  updateWatermarkSubmitState();
-}
-function setWatermarkDrawMode(enabled){
-  watermarkDrawMode=!!enabled;
-  const canvas=$('watermarkCanvas');
-  canvas.style.pointerEvents=watermarkDrawMode?'auto':'none';
-  canvas.style.cursor=watermarkDrawMode?'crosshair':'default';
-  $('watermarkDrawButton').textContent=watermarkDrawMode?'Done marking':'Add watermark area';
-}
-function toggleWatermarkDraw(){setWatermarkDrawMode(!watermarkDrawMode);}
-function loadWatermarkPreview(){
-  const file=$('watermarkFile').files[0],video=$('watermarkPreview');
-  if(watermarkPreviewObjectUrl)URL.revokeObjectURL(watermarkPreviewObjectUrl);
-  watermarkMasks=[];watermarkDrawing=null;
-  if(!file){$('watermarkPreviewPanel').classList.add('hidden');updateWatermarkSubmitState();return;}
-  watermarkPreviewObjectUrl=URL.createObjectURL(file);
-  video.src=watermarkPreviewObjectUrl;
-  $('watermarkPreviewPanel').classList.remove('hidden');
-  video.onloadedmetadata=()=>{video.style.aspectRatio=video.videoWidth+' / '+video.videoHeight;};
-  video.onerror=()=>notify('watermarkMessage','This browser cannot preview the selected video format. Try MP4 or WebM.','error');
-  updateWatermarkSubmitState();
-}
-function removeWatermarkArea(index){watermarkMasks.splice(index,1);renderWatermarkMasks();}
-function undoWatermarkArea(){if(watermarkMasks.length){watermarkMasks.pop();renderWatermarkMasks();}}
-function updateWatermarkSubmitState(){
-  const file=$('watermarkFile')&&$('watermarkFile').files[0];
-  const agreed=$('watermarkRights')&&$('watermarkRights').checked;
-  const valid=!!(file&&agreed&&watermarkRemaining>0);
-  if($('watermarkSubmit'))$('watermarkSubmit').disabled=!valid;
-}
-$('watermarkCanvas').addEventListener('pointerdown',event=>{
-  if(!watermarkDrawMode||watermarkMasks.length>=20)return;
-  event.preventDefault();
-  const p=watermarkCanvasPoint(event);
-  watermarkDrawing={x:p.x,y:p.y,currentX:p.x,currentY:p.y};
-  $('watermarkCanvas').setPointerCapture(event.pointerId);
-  renderWatermarkMasks();
-});
-$('watermarkCanvas').addEventListener('pointermove',event=>{
-  if(!watermarkDrawing)return;
-  const p=watermarkCanvasPoint(event);watermarkDrawing.currentX=p.x;watermarkDrawing.currentY=p.y;renderWatermarkMasks();
-});
-$('watermarkCanvas').addEventListener('pointerup',event=>{
-  if(!watermarkDrawing)return;
-  const p=watermarkCanvasPoint(event);watermarkDrawing.currentX=p.x;watermarkDrawing.currentY=p.y;
-  const x=Math.min(watermarkDrawing.x,p.x),y=Math.min(watermarkDrawing.y,p.y);
-  const w=Math.abs(p.x-watermarkDrawing.x),h=Math.abs(p.y-watermarkDrawing.y);
-  watermarkDrawing=null;
-  if(w>=5&&h>=5){
-    watermarkMasks.push({x:x/$('watermarkCanvas').width,y:y/$('watermarkCanvas').height,
-      w:w/$('watermarkCanvas').width,h:h/$('watermarkCanvas').height});
-  }
-  renderWatermarkMasks();
-});
-$('watermarkCanvas').addEventListener('pointercancel',()=>{watermarkDrawing=null;renderWatermarkMasks();});
 async function loadWatermarkJobs(){
   try{
     const data=await api('/api/watermark/jobs');
