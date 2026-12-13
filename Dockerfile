@@ -58,6 +58,7 @@ import secrets
 import sqlite3
 import asyncio
 import logging
+import mimetypes
 import socket
 import ipaddress
 import threading
@@ -649,6 +650,14 @@ def job_payload(row):
     d["cancel_requested"] = bool(d.get("cancel_requested") or 0)
     d["progress_is_estimated"] = status not in TERMINAL_STATUSES and status != "queued"
     d["poll_after_ms"] = 2500 if status not in TERMINAL_STATUSES else None
+    media_path = Path(d.get("media_path") or "")
+    try:
+        media_path.resolve().relative_to((JOBS_DIR / str(d.get("id") or "")).resolve())
+        d["media_available"] = bool(media_path.is_file() and media_path.suffix.lower() in
+            (".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".mpeg", ".mpg", ".3gp"))
+    except (ValueError, OSError):
+        d["media_available"] = False
+    d["media_url"] = f"/api/jobs/{d['id']}/media" if d["media_available"] else None
     for private_field in ("worker_id", "user_id", "media_path", "password_hash", "reserved_seconds", "max_duration_seconds", "attempts"):
         d.pop(private_field, None)
     return d
@@ -805,7 +814,8 @@ def download_video(url, job_id, plan):
             set_progress(job_id, 18, "downloading", "Download complete", "extracting_audio")
 
     opts = {
-        "format": "bestaudio/best",
+        # Preserve the original video as well as its audio for the user's library.
+        "format": "bestvideo+bestaudio/best",
         "outtmpl": output_template,
         "noplaylist": True,
         "max_filesize": int(plan["max_upload_mb"]) * 1024 * 1024,
@@ -967,6 +977,7 @@ def process_job(job_id):
         set_progress(job_id, max(2, float(job.get("progress") or 0)), "downloading", "Preparing media", "downloading")
         if job["source_type"] == "url":
             source = download_video(validate_media_url(job["url"]), job_id, plan)
+            update_job(job_id, media_path=str(source))
         else:
             source = Path(job["media_path"] or "")
             if not source.is_file():
@@ -2158,6 +2169,31 @@ async def delete_job_history(user=Depends(get_current_user)):
     return {"ok": True, "deleted": len(job_ids), "active_preserved": int(active_count)}
 
 
+@app.get("/api/jobs/{job_id}/media")
+async def stream_job_media(job_id: str, download: bool = Query(False), user=Depends(get_current_user)):
+    row = get_owned_job(user["id"], job_id)
+    if not row:
+        raise HTTPException(404, "Job not found.")
+    if row["status"] != "completed":
+        raise HTTPException(409, "The media is available after the job completes.")
+    path = Path(row["media_path"] or "")
+    try:
+        path.resolve().relative_to((JOBS_DIR / job_id).resolve())
+    except ValueError:
+        raise HTTPException(404, "Video file not found.")
+    if not path.is_file() or path.suffix.lower() not in (
+        ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".mpeg", ".mpg", ".3gp"
+    ):
+        raise HTTPException(404, "No downloadable video is stored for this job.")
+    media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    disposition = "attachment" if download else "inline"
+    safe_name = re.sub(r'[^A-Za-z0-9._-]', '_', path.name)[:180] or "video"
+    return FileResponse(
+        path, media_type=media_type,
+        headers={"Content-Disposition": f'{disposition}; filename="{safe_name}"'},
+    )
+
+
 @app.get("/api/jobs/{job_id}")
 @app.get("/v1/jobs/{job_id}")
 @app.get("/api/developer/jobs/{job_id}")
@@ -2574,7 +2610,7 @@ async function startFromLanding(){const url=$('landingUrl').value.trim();if(!url
 async function startUploadFromLanding(){const file=$('landingFile').files[0];if(!file)return notify('landingMessage','Choose a video or audio file first.','error');if(!token){showAuth('signup');$('authMessage').textContent='Create an account to upload and transcribe this file. Your selected file will remain on this page while you sign in.';return;}await loadWorkspace();switchTab('transcribe');await submitUpload(file);}
 async function submitUrl(){const url=$('videoUrl').value.trim();if(!url)return notify('submitMessage','Paste a URL first.','error');$('submitMessage').textContent='Submitting job…';try{const data=await api('/api/transcribe/url',{method:'POST',body:JSON.stringify({url})});notify('submitMessage',`Accepted · Job ID ${data.job_id}. You can close this page; the server will keep processing.`,'success');switchTab('jobs');await loadJobs();await loadUsage();}catch(e){notify('submitMessage',e.message,'error');}}
 async function submitUpload(sourceFile){const file=sourceFile||$('mediaFile').files[0];if(!file)return notify('submitMessage','Choose an audio or video file.','error');const body=new FormData();body.append('file',file);notify('submitMessage','Uploading media…');try{const data=await api('/api/transcribe/upload',{method:'POST',body});notify('submitMessage',`Upload accepted · Job ID ${data.job_id}. Processing continues after you disconnect.`,'success');switchTab('jobs');await loadJobs();await loadUsage();}catch(e){notify('submitMessage',e.message,'error');}}
-function renderJob(j){const terminal=['completed','failed','cancelled'].includes(j.status);const progress=Number(j.progress||0).toFixed(1);const title=esc(j.url||j.filename||'Media job');const text=j.transcript?'<button class="btn transcript-trigger" type="button" onclick="openTranscript(\''+esc(j.id)+'\')"><i class="ph ph-text-align-left" aria-hidden="true"></i><span>View full transcript</span></button>':'';const segs=(j.segments||[]).slice(0,5).map(s=>'<div class="small">'+Number(s.start).toFixed(1)+'s–'+Number(s.end).toFixed(1)+'s · '+esc(s.text)+'</div>').join('');const actions=terminal?'<button class="btn danger" onclick="deleteJob(\''+esc(j.id)+'\')">Delete job</button>':(j.cancel_requested?'<button class="btn" disabled>Cancellation requested</button>':'<button class="btn danger" onclick="cancelJob(\''+esc(j.id)+'\')">Cancel job</button>');return '<article class="job" data-id="'+esc(j.id)+'"><div class="jobhead"><div class="grow"><b>'+title+'</b><div class="small">'+esc(j.progress_message||j.stage||'')+'</div></div><span class="pill status">'+esc(j.status)+(j.cancel_requested?' · cancelling':'')+' · '+progress+'%</span></div><div class="bar" style="margin-top:12px"><i style="width:'+progress+'%"></i></div><div class="row job-actions"><button class="btn" onclick="reconnectJob(\''+esc(j.id)+'\')">Refresh status</button>'+actions+'</div>'+(j.error?'<p class="error small">'+esc(j.error)+'</p>':'')+segs+text+'</article>';}
+function renderJob(j){const terminal=['completed','failed','cancelled'].includes(j.status);const progress=Number(j.progress||0).toFixed(1);const title=esc(j.url||j.filename||'Media job');const text=j.transcript?'<button class="btn transcript-trigger" type="button" onclick="openTranscript(\''+esc(j.id)+'\')"><i class="ph ph-text-align-left" aria-hidden="true"></i><span>View full transcript</span></button>':'';const segs=(j.segments||[]).slice(0,5).map(s=>'<div class="small">'+Number(s.start).toFixed(1)+'s–'+Number(s.end).toFixed(1)+'s · '+esc(s.text)+'</div>').join('');const actions=terminal?'<button class="btn danger" onclick="deleteJob(\''+esc(j.id)+'\')">Delete job</button>':(j.cancel_requested?'<button class="btn" disabled>Cancellation requested</button>':'<button class="btn danger" onclick="cancelJob(\''+esc(j.id)+'\')">Cancel job</button>');const media=j.media_available&&j.media_url?'<section class="job-media"><div class="small">Downloaded video</div><video controls playsinline preload="metadata" src="'+esc(j.media_url)+'" style="display:block;width:100%;max-height:420px;aspect-ratio:16/9;object-fit:contain;background:#080d0a;border-radius:14px;margin:9px 0"></video><a class="btn" href="'+esc(j.media_url)+'?download=1">Download video</a></section>':'';return '<article class="job" data-id="'+esc(j.id)+'"><div class="jobhead"><div class="grow"><b>'+title+'</b><div class="small">'+esc(j.progress_message||j.stage||'')+'</div></div><span class="pill status">'+esc(j.status)+(j.cancel_requested?' · cancelling':'')+' · '+progress+'%</span></div><div class="bar" style="margin-top:12px"><i style="width:'+progress+'%"></i></div><div class="row job-actions"><button class="btn" onclick="reconnectJob(\''+esc(j.id)+'\')">Refresh status</button>'+actions+'</div>'+(j.error?'<p class="error small">'+esc(j.error)+'</p>':'')+media+segs+text+'</article>';}
 function openTranscript(jobId){const job=lastJobs.find(item=>item.id===jobId);if(!job||typeof job.transcript!=='string'||!job.transcript)return;transcriptReturnFocus=document.activeElement;$('transcriptHeading').textContent='Full transcript';$('transcriptMeta').textContent=job.url||job.filename||'Completed media';$('transcriptContent').textContent=job.transcript;const modal=$('transcriptModal');modal.classList.remove('hidden');modal.setAttribute('aria-hidden','false');document.body.classList.add('transcript-open');$('closeTranscriptButton').focus();}
 function closeTranscript(){const modal=$('transcriptModal');if(modal.classList.contains('hidden'))return;modal.classList.add('hidden');modal.setAttribute('aria-hidden','true');document.body.classList.remove('transcript-open');if(transcriptReturnFocus&&document.contains(transcriptReturnFocus))transcriptReturnFocus.focus();transcriptReturnFocus=null;}
 async function loadJobs(){try{const data=await api('/api/jobs');lastJobs=data.jobs||[];$('jobsList').innerHTML=lastJobs.length?lastJobs.map(renderJob).join(''):'<p class="muted">No jobs yet. Start a transcription above.</p>';}catch(e){$('jobsList').textContent=e.message;}}
