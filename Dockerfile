@@ -927,102 +927,226 @@ def inpaint_watermark_frame(inpainter, frame, boxes):
 
 def process_watermark_job(job_id):
     conn = get_db()
-    row = conn.execute("SELECT * FROM watermark_jobs WHERE id=?",(job_id,)).fetchone()
+    row = conn.execute("SELECT * FROM watermark_jobs WHERE id=?", (job_id,)).fetchone()
     conn.close()
     if not row:
         return
-    job, process, log_tail = dict(row), None, []
+
+    job = dict(row)
+    process = None
+    capture = None
+    detected_count = 0
+    processed_frames = 0
     try:
+        import cv2
+
         check_watermark_cancelled(job_id)
-        source, output = Path(job.get("input_path") or ""), Path(job.get("output_path") or "")
+        source = Path(job.get("input_path") or "")
+        output = Path(job.get("output_path") or "")
         source.resolve().relative_to(WATERMARK_DIR.resolve())
         output.resolve().relative_to(WATERMARK_DIR.resolve())
         if not source.is_file():
             raise RuntimeError("The uploaded video is no longer available. Please upload it again.")
-        width,height,duration = int(job["width"]),int(job["height"]),float(job["duration"])
-        update_watermark_job(job_id,progress=1,progress_message="Automatically detecting watermark overlays")
-        detected_masks=detect_watermark_regions(source,width,height,duration,job_id)
-        update_watermark_job(job_id,progress=4,progress_message="Detected "+str(len(detected_masks))+" region(s) · reconstructing")
-        filters, padding = [], max(2,int(min(width,height)*0.006))
-        for mask in detected_masks:
-            left=max(0,int(round(mask["x"]*width))-padding)
-            top=max(0,int(round(mask["y"]*height))-padding)
-            right=min(width,int(round((mask["x"]+mask["w"])*width))+padding)
-            bottom=min(height,int(round((mask["y"]+mask["h"])*height))+padding)
-            box_width,box_height=right-left,bottom-top
-            if box_width<4 or box_height<4:
-                raise RuntimeError("One selected watermark area is too small to reconstruct.")
-            filters.append("delogo=x={}:y={}:w={}:h={}:show=0".format(left,top,box_width,box_height))
-        filters.append("pad=ceil(iw/2)*2:ceil(ih/2)*2")
-        update_watermark_job(job_id,progress=4,progress_message="Reconstructing marked areas")
-        command=["ffmpeg","-hide_banner","-loglevel","error","-y","-i",str(source),
-                 "-map","0:v:0","-map","0:a?","-vf",",".join(filters),"-map_metadata","0",
-                 "-c:v","libx264","-preset","veryfast","-crf","17","-pix_fmt","yuv420p",
-                 "-c:a","aac","-b:a","192k","-movflags","+faststart",
-                 "-progress","pipe:1","-stats_period","1","-nostats",str(output)]
-        process=subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1)
-        last_cancel_check,last_saved_progress=0.0,0.0
-        for line in process.stdout:
-            line=line.strip()
-            if line:
-                log_tail.append(line)
-                if len(log_tail)>20:
-                    log_tail.pop(0)
-            if line.startswith("out_time_ms="):
-                try:
-                    elapsed=float(line.split("=",1)[1])/1000000.0
-                    progress=min(98.0,4.0+(elapsed/max(duration,0.1))*94.0)
-                    if progress-last_saved_progress>=1.0:
-                        update_watermark_job(job_id,progress=progress,
-                            progress_message="Removing watermark areas · "+str(round(progress))+"%")
-                        last_saved_progress=progress
-                except (ValueError,IndexError):
-                    pass
-            if time.time()-last_cancel_check>1.0:
-                last_cancel_check=time.time()
-                try:
-                    check_watermark_cancelled(job_id)
-                except JobCancelled:
-                    process.terminate()
-                    try: process.wait(timeout=8)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
-                    raise
-        return_code=process.wait()
-        if return_code!=0:
-            detail=" ".join(log_tail[-8:])[-1200:]
-            raise RuntimeError("Video reconstruction failed. "+(detail or "Try a shorter or standard MP4 video."))
+
+        width = int(job["width"])
+        height = int(job["height"])
+        duration = float(job["duration"])
+        detector, inpainter = load_watermark_ai_models()
+
+        update_watermark_job(job_id, progress=0.5,
+            progress_message="Loading local watermark AI models")
+        persistent_boxes = detect_persistent_watermark_regions(source, duration, job_id, detector)
+        update_watermark_job(job_id, progress=5,
+            progress_message="AI scan complete · analysing every video section")
+
+        capture = cv2.VideoCapture(str(source))
+        if not capture.isOpened():
+            raise RuntimeError("The video could not be decoded for AI processing.")
+        fps = float(capture.get(cv2.CAP_PROP_FPS) or 0.0)
+        if not math.isfinite(fps) or fps < 1.0 or fps > 240.0:
+            fps = 30.0
+        total_frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        if total_frames <= 0:
+            total_frames = max(1, int(round(duration * fps)))
+
+        ok, first_frame = capture.read()
+        if not ok or first_frame is None:
+            raise RuntimeError("The video contains no readable frames.")
+        actual_height, actual_width = first_frame.shape[:2]
+        width, height = actual_width, actual_height
+
+        command = [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "rawvideo", "-pixel_format", "bgr24",
+            "-video_size", f"{width}x{height}",
+            "-framerate", f"{fps:.6f}", "-i", "pipe:0",
+            "-i", str(source),
+            "-map", "0:v:0", "-map", "1:a?",
+            "-map_metadata", "1", "-map_chapters", "1",
+            "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k",
+            "-movflags", "+faststart", "-shortest", str(output),
+        ]
+        process = subprocess.Popen(
+            command, stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            bufsize=0,
+        )
+
+        # The compact detector runs at approximately 2 scans per second.
+        # Persistent watermark boxes are applied to every frame in between,
+        # so static overlays are removed consistently without running a model
+        # prediction on every single frame.
+        detector_stride = max(1, int(round(fps * 0.5)))
+        cached_detections = []
+        frames_since_detection = detector_stride
+        last_saved_progress = 0.0
+        last_cancel_check = 0
+        frame = first_frame
+
+        while frame is not None:
+            if processed_frames % 5 == 0:
+                check_watermark_cancelled(job_id)
+
+            if frames_since_detection >= detector_stride or not cached_detections:
+                cached_detections = detect_watermark_boxes(detector, frame)
+                frames_since_detection = 0
+            frames_since_detection += 1
+
+            # Merge persistent clip-level matches with current local AI detections.
+            merged_boxes = [tuple(box[:4]) for box in persistent_boxes]
+            for detection in cached_detections:
+                current = tuple(detection[:4])
+                overlapping = next(
+                    (index for index, existing in enumerate(merged_boxes)
+                     if _box_iou(current, existing) >= 0.25),
+                    None,
+                )
+                if overlapping is None:
+                    merged_boxes.append(current)
+                else:
+                    existing = merged_boxes[overlapping]
+                    merged_boxes[overlapping] = (
+                        min(existing[0], current[0]),
+                        min(existing[1], current[1]),
+                        max(existing[2], current[2]),
+                        max(existing[3], current[3]),
+                    )
+
+            if merged_boxes:
+                processed = inpaint_watermark_frame(inpainter, frame, merged_boxes)
+                detected_count += len(merged_boxes)
+            else:
+                processed = frame
+
+            try:
+                process.stdin.write(processed.tobytes())
+            except (BrokenPipeError, OSError) as exc:
+                error_text = process.stderr.read().decode("utf-8", "replace") if process.stderr else ""
+                raise RuntimeError("The video encoder stopped unexpectedly. " + error_text[-900:]) from exc
+
+            processed_frames += 1
+            if processed_frames % 5 == 0:
+                progress = min(98.0, 5.0 + (processed_frames / max(1, total_frames)) * 93.0)
+                if progress - last_saved_progress >= 1.0:
+                    update_watermark_job(
+                        job_id, progress=progress,
+                        progress_message="Local AI detection and inpainting · "
+                            + str(round(progress)) + "%",
+                    )
+                    last_saved_progress = progress
+
+            ok, next_frame = capture.read()
+            frame = next_frame if ok else None
+
+        capture.release()
+        capture = None
+        process.stdin.close()
+        encoder_error = process.stderr.read().decode("utf-8", "replace") if process.stderr else ""
+        return_code = process.wait(timeout=300)
+        if return_code != 0:
+            raise RuntimeError("The processed video could not be encoded. " + encoder_error[-1200:])
+
         check_watermark_cancelled(job_id)
-        if not output.is_file() or output.stat().st_size<1024:
-            raise RuntimeError("The cleaned video could not be created.")
-        update_watermark_job(job_id,status="completed",progress=100,
-            progress_message="Watermark removal completed",error=None,completed_at=time.time(),cancel_requested=0,quota_consumed=1)
-        log.info("Watermark removal job %s completed.",job_id)
+        if processed_frames == 0:
+            raise RuntimeError("The video contained no frames to process.")
+        if detected_count == 0:
+            try:
+                if output.is_file():
+                    output.unlink()
+            except OSError:
+                pass
+            raise RuntimeError(
+                "The local AI detector did not find a watermark with sufficient confidence. "
+                "No cleaned video was saved and your free creation was not used."
+            )
+        if not output.is_file() or output.stat().st_size < 1024:
+            raise RuntimeError("The AI-processed video could not be created.")
+
+        update_watermark_job(
+            job_id, status="completed", progress=100,
+            progress_message="Local AI watermark removal completed",
+            error=None, completed_at=time.time(), cancel_requested=0,
+            quota_consumed=1,
+        )
+        log.info(
+            "Watermark job %s completed with local ONNX AI (%s frames, %s frame-level detections).",
+            job_id, processed_frames, detected_count,
+        )
+
     except JobCancelled:
+        if capture is not None:
+            capture.release()
         if process and process.poll() is None:
+            try:
+                if process.stdin:
+                    process.stdin.close()
+            except Exception:
+                pass
             process.terminate()
-            try: process.wait(timeout=8)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-        update_watermark_job(job_id,status="cancelled",progress_message="Cancelled by user",
-            completed_at=time.time(),cancel_requested=0,error=None)
-    except Exception as exc:
-        if process and process.poll() is None:
-            process.terminate()
-            try: process.wait(timeout=8)
+            try:
+                process.wait(timeout=8)
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
         try:
-            partial=Path(job.get("output_path") or "")
-            if partial.is_file(): partial.unlink()
+            partial = Path(job.get("output_path") or "")
+            if partial.is_file():
+                partial.unlink()
         except OSError:
             pass
-        update_watermark_job(job_id,status="failed",progress_message="Watermark removal failed",
-            error=str(exc)[:1500],completed_at=time.time())
-        log.exception("Watermark removal job %s failed.",job_id)
+        update_watermark_job(
+            job_id, status="cancelled", progress_message="Cancelled by user",
+            completed_at=time.time(), cancel_requested=0, error=None,
+        )
+    except Exception as exc:
+        if capture is not None:
+            capture.release()
+        if process and process.poll() is None:
+            try:
+                if process.stdin:
+                    process.stdin.close()
+            except Exception:
+                pass
+            process.terminate()
+            try:
+                process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        try:
+            partial = Path(job.get("output_path") or "")
+            if partial.is_file():
+                partial.unlink()
+        except OSError:
+            pass
+        update_watermark_job(
+            job_id, status="failed", progress_message="Watermark removal failed",
+            error=str(exc)[:1500], completed_at=time.time(),
+        )
+        log.exception("Watermark removal job %s failed", job_id)
 
 
 def assert_can_submit(user_id):
