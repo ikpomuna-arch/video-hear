@@ -3011,6 +3011,7 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
   </div>
   <nav class="tabs">
     <button class="tab active" data-tab="transcribe" onclick="switchTab('transcribe')">Transcribe</button>
+    <button class="tab" data-tab="watermark" onclick="switchTab('watermark')">Watermark remover</button>
     <button class="tab" data-tab="jobs" onclick="switchTab('jobs')">My jobs</button>
     <button class="tab" data-tab="account" onclick="switchTab('account')">Account</button>
     <button class="tab" data-tab="developer" onclick="switchTab('developer')">Developer</button>
@@ -3024,6 +3025,45 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
     <label class="small" for="mediaFile">Upload video or audio directly</label><div class="row mobilecol" style="margin-top:7px"><input id="mediaFile" type="file" class="field grow" accept="audio/*,video/*,.mp3,.wav,.m4a,.aac,.flac,.ogg,.opus,.mp4,.mov,.mkv,.webm,.avi,.m4v,.mpeg,.mpg,.3gp"><button class="btn" onclick="submitUpload()">Upload & transcribe</button></div>
     <p class="small">Private, login-only and DRM-protected sources may not be accessible. Upload media you have permission to process.</p>
     <p id="submitMessage" class="small" style="margin-top:12px"></p>
+  </section>
+
+  <section id="tab-watermark" class="glass panel hidden">
+    <div class="row mobilecol" style="align-items:flex-start">
+      <div class="grow">
+        <div class="eyebrow">Video editing</div>
+        <h2>Watermark remover</h2>
+        <p class="muted">Mark each watermark in the preview. Video Hear reconstructs the selected areas and keeps the rest of the frame outside those areas intact.</p>
+      </div>
+      <div class="stat" style="min-width:170px">
+        <span class="small">Your allowance</span>
+        <strong id="watermarkUsageCount">—</strong>
+        <div class="small" id="watermarkUsageHint">Checking your plan…</div>
+      </div>
+    </div>
+    <label class="small" for="watermarkFile">Choose a video you own or are authorised to edit</label>
+    <input id="watermarkFile" type="file" class="field" style="margin:7px 0 12px" accept="video/mp4,video/quicktime,video/x-matroska,video/webm,video/x-msvideo,.mp4,.m4v,.mov,.mkv,.webm,.avi,.mpeg,.mpg,.3gp" onchange="loadWatermarkPreview()">
+    <div id="watermarkPreviewPanel" class="hidden">
+      <div id="watermarkStage" style="position:relative;width:100%;max-width:760px;margin:12px auto;overflow:hidden;border-radius:15px;background:#080d0a;aspect-ratio:16/9">
+        <video id="watermarkPreview" controls muted playsinline preload="metadata" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain"></video>
+        <canvas id="watermarkCanvas" aria-label="Draw boxes around watermark areas" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;touch-action:none"></canvas>
+      </div>
+      <div class="row mobilecol" style="margin:10px 0">
+        <button id="watermarkDrawButton" class="btn" type="button" onclick="toggleWatermarkDraw()">Add watermark area</button>
+        <button class="btn" type="button" onclick="undoWatermarkArea()">Undo last area</button>
+      </div>
+      <p class="small muted">Select “Add watermark area”, then draw a box around each visible watermark. Add up to 20 areas. For a moving watermark, cover the full area through which it travels. Avoid covering important video content.</p>
+      <div id="watermarkMasksList" class="small muted">No areas marked yet.</div>
+    </div>
+    <label class="row" style="align-items:flex-start;gap:10px;margin:16px 0">
+      <input id="watermarkRights" type="checkbox" style="width:auto;margin-top:3px" onchange="updateWatermarkSubmitState()">
+      <span class="small">I own this video or have permission from the rights holder to remove the selected watermark(s).</span>
+    </label>
+    <button id="watermarkSubmit" class="btn primary" type="button" onclick="submitWatermarkRemoval()" disabled>Remove watermarks</button>
+    <p id="watermarkMessage" class="small" role="status" aria-live="polite" style="margin-top:12px"></p>
+    <div style="height:1px;background:var(--line);margin:20px 0"></div>
+    <h3>Recent watermark removals</h3>
+    <div id="watermarkJobsList"><p class="small muted">Your processed videos will appear here.</p></div>
+    <p class="small muted" style="margin-top:14px">Free: one successful or active removal per UTC day. Pro: 100 per month. Scale: 500 per month. Completed files are kept for 7 days. Reconstruction may not be perfect on complex backgrounds or moving marks; output is re-encoded as MP4.</p>
   </section>
 
   <section id="tab-jobs" class="glass panel hidden">
@@ -3059,9 +3099,9 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
     <div class="row mobilecol" style="margin:14px 0"><label class="small" for="provider">Payment provider</label><select id="provider" class="field" style="max-width:260px"><option value="paystack">Paystack · NGN</option><option value="stripe">Stripe · USD</option></select></div>
     <p id="billingProviderHint" class="small" role="status" aria-live="polite">Checking connected payment providers…</p>
     <div class="grid">
-      <article class="plan"><div class="eyebrow">Starter</div><h2>Free</h2><div class="price">$0</div><p class="small">5 jobs / month · 10 min maximum per job · 1 API key</p><p class="small">No payment required.</p></article>
-      <article class="plan"><div class="eyebrow">Most popular</div><h2>Pro</h2><div class="price" id="proPrice">Detecting price…</div><p class="small" id="proPlanLimits">100 jobs / month · 60 min max per job · 10 API keys · 3 queued or running job slots</p><button id="proCheckoutButton" data-checkout-plan="pro" class="btn primary" style="width:100%" onclick="checkout('pro')" disabled>Choose Pro</button></article>
-      <article class="plan"><div class="eyebrow">For teams</div><h2>Scale</h2><div class="price" id="scalePrice">Detecting price…</div><p class="small" id="scalePlanLimits">500 jobs / month · 180 min max per job · 25 API keys · 10 queued or running job slots</p><button id="scaleCheckoutButton" data-checkout-plan="scale" class="btn primary" style="width:100%" onclick="checkout('scale')" disabled>Choose Scale</button></article>
+      <article class="plan"><div class="eyebrow">Starter</div><h2>Free</h2><div class="price">$0</div><p class="small">5 jobs / month · 10 min maximum per job · 1 API key · 1 watermark removal / day</p><p class="small">No payment required.</p></article>
+      <article class="plan"><div class="eyebrow">Most popular</div><h2>Pro</h2><div class="price" id="proPrice">Detecting price…</div><p class="small" id="proPlanLimits">100 jobs / month · 60 min max per job · 10 API keys · 3 queued or running job slots · 100 watermark removals / month</p><button id="proCheckoutButton" data-checkout-plan="pro" class="btn primary" style="width:100%" onclick="checkout('pro')" disabled>Choose Pro</button></article>
+      <article class="plan"><div class="eyebrow">For teams</div><h2>Scale</h2><div class="price" id="scalePrice">Detecting price…</div><p class="small" id="scalePlanLimits">500 jobs / month · 180 min max per job · 25 API keys · 10 queued or running job slots · 500 watermark removals / month</p><button id="scaleCheckoutButton" data-checkout-plan="scale" class="btn primary" style="width:100%" onclick="checkout('scale')" disabled>Choose Scale</button></article>
       <p class="small muted" style="grid-column:1/-1">Your billing currency is selected automatically from your approximate connection country. Nigeria is billed in NGN; other supported countries are billed in USD. VPNs or network routing can affect country detection.</p>
     </div>
     <p id="billingMessage" class="small" style="margin-top:14px"></p>
@@ -3101,6 +3141,7 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
 
 <script>
 let token=localStorage.getItem('vh_token')||'',currentUser=null,authMode='signup',activeTab='transcribe',pollTimer=null,lastJobs=[],transcriptReturnFocus=null;
+let watermarkPollTimer=null,watermarkMasks=[],watermarkDrawing=null,watermarkDrawMode=false,watermarkPreviewObjectUrl=null;
 const $=id=>document.getElementById(id);
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function notify(id,msg,cls=''){const el=$(id);if(el){el.textContent=msg;el.className='small '+cls;}}
@@ -3109,9 +3150,9 @@ function showAuth(mode){authMode=mode;$('authHeading').textContent=mode==='signu
 function hideAuth(){$('authModal').classList.add('hidden');}
 function toggleAuthMode(){showAuth(authMode==='signup'?'login':'signup');}
 async function submitAuth(){const email=$('authEmail').value.trim(),password=$('authPassword').value,name=$('authName').value.trim();try{const path=authMode==='signup'?'/api/auth/signup':'/api/auth/login';const data=await api(path,{method:'POST',body:JSON.stringify({email,password,name})});token=data.token;localStorage.setItem('vh_token',token);hideAuth();await loadWorkspace();}catch(e){notify('authMessage',e.message,'error');}}
-async function logout(){try{await api('/api/auth/logout',{method:'POST'});}catch(e){}localStorage.removeItem('vh_token');token='';currentUser=null;if(pollTimer)clearInterval(pollTimer);$('dashboard').classList.add('hidden');$('landing').classList.remove('hidden');$('topActions').classList.remove('hidden');}
-async function loadWorkspace(){try{const me=await api('/api/auth/me');currentUser=me.user;$('landing').classList.add('hidden');$('dashboard').classList.remove('hidden');$('topActions').classList.add('hidden');$('userLine').textContent='Signed in as '+currentUser.email;$('accountEmail').value=currentUser.email;$('endpointInfo').textContent=`REST base: ${location.origin}/v1\nMCP endpoint: ${location.origin}/mcp/\nAuthentication: X-API-Key: vh_live_… or Authorization: Bearer vh_live_…\nSubmit: POST /v1/jobs  { "url": "https://…" }\nPoll: GET /v1/jobs/{job_id}\nLong poll: GET /v1/jobs/{job_id}/wait?after_progress=…&timeout=20\nUsage: GET /v1/usage`;await Promise.all([loadUsage(),loadJobs(),loadKeys(),loadBillingProviders()]);if(pollTimer)clearInterval(pollTimer);pollTimer=setInterval(()=>{if(token)refreshActiveJobs();},2800);checkPaystackReturn();}catch(e){token='';localStorage.removeItem('vh_token');$('landing').classList.remove('hidden');$('dashboard').classList.add('hidden');$('topActions').classList.remove('hidden');}}
-function switchTab(name){activeTab=name;document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));['transcribe','jobs','account','developer','billing'].forEach(n=>$('tab-'+n).classList.toggle('hidden',n!==name));if(name==='jobs')loadJobs();}
+async function logout(){try{await api('/api/auth/logout',{method:'POST'});}catch(e){}localStorage.removeItem('vh_token');token='';currentUser=null;if(pollTimer)clearInterval(pollTimer);if(watermarkPollTimer)clearInterval(watermarkPollTimer);$('dashboard').classList.add('hidden');$('landing').classList.remove('hidden');$('topActions').classList.remove('hidden');}
+async function loadWorkspace(){try{const me=await api('/api/auth/me');currentUser=me.user;$('landing').classList.add('hidden');$('dashboard').classList.remove('hidden');$('topActions').classList.add('hidden');$('userLine').textContent='Signed in as '+currentUser.email;$('accountEmail').value=currentUser.email;$('endpointInfo').textContent=`REST base: ${location.origin}/v1\nMCP endpoint: ${location.origin}/mcp/\nAuthentication: X-API-Key: vh_live_… or Authorization: Bearer vh_live_…\nSubmit: POST /v1/jobs  { "url": "https://…" }\nPoll: GET /v1/jobs/{job_id}\nLong poll: GET /v1/jobs/{job_id}/wait?after_progress=…&timeout=20\nUsage: GET /v1/usage`;await Promise.all([loadUsage(),loadJobs(),loadKeys(),loadBillingProviders(),loadWatermarkUsage(),loadWatermarkJobs()]);if(pollTimer)clearInterval(pollTimer);pollTimer=setInterval(()=>{if(token)refreshActiveJobs();},2800);checkPaystackReturn();}catch(e){token='';localStorage.removeItem('vh_token');$('landing').classList.remove('hidden');$('dashboard').classList.add('hidden');$('topActions').classList.remove('hidden');}}
+function switchTab(name){activeTab=name;document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));['transcribe','watermark','jobs','account','developer','billing'].forEach(n=>$('tab-'+n).classList.toggle('hidden',n!==name));if(name==='jobs')loadJobs();if(name==='watermark'){loadWatermarkUsage();loadWatermarkJobs();}}
 function applyBillingPrices(data){
   const currency=data.currency;
   const prices=data.prices||{};
@@ -3159,6 +3200,161 @@ async function loadBillingProviders(){
   }
 }
 async function loadUsage(){try{const u=await api('/api/billing/usage');$('usageCount').textContent=`${u.used} / ${u.limit}`;$('usageBar').style.width=u.percent+'%';$('usageHint').textContent=`${u.remaining} jobs available · ${u.reserved} queued or processing · ${u.minutes_processed} media minutes processed this month`;$('planName').textContent=u.plan.toUpperCase();$('planLimits').textContent=`${u.max_minutes_per_job} min max per job · ${u.job_slots} queued/running job slots · ${u.api_key_limit} API keys`;}catch(e){notify('submitMessage',e.message,'error');}}
+async function loadWatermarkUsage(){
+  try{
+    const data=await api('/api/watermark/usage');
+    $('watermarkUsageCount').textContent=data.used+' / '+data.limit;
+    $('watermarkUsageHint').textContent=data.plan==='free'?'Free · resets '+data.reset_label:data.plan.toUpperCase()+' · '+data.period;
+  }catch(e){$('watermarkUsageHint').textContent=e.message;}
+}
+function watermarkCanvasPoint(event){
+  const canvas=$('watermarkCanvas'),rect=canvas.getBoundingClientRect();
+  return {x:Math.max(0,Math.min(canvas.width,(event.clientX-rect.left)*canvas.width/rect.width)),
+          y:Math.max(0,Math.min(canvas.height,(event.clientY-rect.top)*canvas.height/rect.height))};
+}
+function renderWatermarkMasks(){
+  const canvas=$('watermarkCanvas'),ctx=canvas.getContext('2d');
+  if(!canvas.width||!canvas.height)return;
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  watermarkMasks.forEach((m,i)=>{
+    const x=m.x*canvas.width,y=m.y*canvas.height,w=m.w*canvas.width,h=m.h*canvas.height;
+    ctx.fillStyle='rgba(33,190,135,.18)';ctx.fillRect(x,y,w,h);
+    ctx.strokeStyle='#39d9a4';ctx.lineWidth=Math.max(2,canvas.width/700);ctx.strokeRect(x,y,w,h);
+    ctx.fillStyle='#39d9a4';ctx.font='bold '+Math.max(14,canvas.width/55)+'px sans-serif';
+    ctx.fillText('Area '+(i+1),x+5,Math.max(18,y-7));
+  });
+  if(watermarkDrawing){
+    const x=Math.min(watermarkDrawing.x,watermarkDrawing.currentX),y=Math.min(watermarkDrawing.y,watermarkDrawing.currentY);
+    const w=Math.abs(watermarkDrawing.currentX-watermarkDrawing.x),h=Math.abs(watermarkDrawing.currentY-watermarkDrawing.y);
+    ctx.fillStyle='rgba(33,190,135,.18)';ctx.fillRect(x,y,w,h);
+    ctx.strokeStyle='#ffffff';ctx.lineWidth=Math.max(2,canvas.width/700);ctx.setLineDash([8,6]);ctx.strokeRect(x,y,w,h);ctx.setLineDash([]);
+  }
+  $('watermarkMasksList').innerHTML=watermarkMasks.length?watermarkMasks.map((m,i)=>'<div class="row" style="justify-content:space-between;margin:5px 0"><span>Watermark area '+(i+1)+'</span><button class="btn danger" type="button" onclick="removeWatermarkArea('+i+')">Remove</button></div>').join(''):'No areas marked yet.';
+  updateWatermarkSubmitState();
+}
+function setWatermarkDrawMode(enabled){
+  watermarkDrawMode=!!enabled;
+  const canvas=$('watermarkCanvas');
+  canvas.style.pointerEvents=watermarkDrawMode?'auto':'none';
+  canvas.style.cursor=watermarkDrawMode?'crosshair':'default';
+  $('watermarkDrawButton').textContent=watermarkDrawMode?'Done marking':'Add watermark area';
+}
+function toggleWatermarkDraw(){setWatermarkDrawMode(!watermarkDrawMode);}
+function loadWatermarkPreview(){
+  const file=$('watermarkFile').files[0],video=$('watermarkPreview');
+  if(watermarkPreviewObjectUrl)URL.revokeObjectURL(watermarkPreviewObjectUrl);
+  watermarkMasks=[];watermarkDrawing=null;setWatermarkDrawMode(false);renderWatermarkMasks();
+  if(!file){$('watermarkPreviewPanel').classList.add('hidden');updateWatermarkSubmitState();return;}
+  watermarkPreviewObjectUrl=URL.createObjectURL(file);
+  video.src=watermarkPreviewObjectUrl;
+  $('watermarkPreviewPanel').classList.remove('hidden');
+  video.onloadedmetadata=()=>{
+    const stage=$('watermarkStage'),canvas=$('watermarkCanvas');
+    stage.style.aspectRatio=video.videoWidth+' / '+video.videoHeight;
+    canvas.width=video.videoWidth;canvas.height=video.videoHeight;
+    renderWatermarkMasks();
+  };
+  video.onerror=()=>notify('watermarkMessage','This browser cannot preview the selected video format. Try MP4 or WebM.','error');
+  updateWatermarkSubmitState();
+}
+function removeWatermarkArea(index){watermarkMasks.splice(index,1);renderWatermarkMasks();}
+function undoWatermarkArea(){if(watermarkMasks.length){watermarkMasks.pop();renderWatermarkMasks();}}
+function updateWatermarkSubmitState(){
+  const file=$('watermarkFile')&&$('watermarkFile').files[0];
+  const agreed=$('watermarkRights')&&$('watermarkRights').checked;
+  const valid=!!(file&&watermarkMasks.length&&agreed&&$('watermarkCanvas').width);
+  if($('watermarkSubmit'))$('watermarkSubmit').disabled=!valid;
+}
+$('watermarkCanvas').addEventListener('pointerdown',event=>{
+  if(!watermarkDrawMode||watermarkMasks.length>=20)return;
+  event.preventDefault();
+  const p=watermarkCanvasPoint(event);
+  watermarkDrawing={x:p.x,y:p.y,currentX:p.x,currentY:p.y};
+  $('watermarkCanvas').setPointerCapture(event.pointerId);
+  renderWatermarkMasks();
+});
+$('watermarkCanvas').addEventListener('pointermove',event=>{
+  if(!watermarkDrawing)return;
+  const p=watermarkCanvasPoint(event);watermarkDrawing.currentX=p.x;watermarkDrawing.currentY=p.y;renderWatermarkMasks();
+});
+$('watermarkCanvas').addEventListener('pointerup',event=>{
+  if(!watermarkDrawing)return;
+  const p=watermarkCanvasPoint(event);watermarkDrawing.currentX=p.x;watermarkDrawing.currentY=p.y;
+  const x=Math.min(watermarkDrawing.x,p.x),y=Math.min(watermarkDrawing.y,p.y);
+  const w=Math.abs(p.x-watermarkDrawing.x),h=Math.abs(p.y-watermarkDrawing.y);
+  watermarkDrawing=null;
+  if(w>=5&&h>=5){
+    watermarkMasks.push({x:x/$('watermarkCanvas').width,y:y/$('watermarkCanvas').height,
+      w:w/$('watermarkCanvas').width,h:h/$('watermarkCanvas').height});
+  }
+  renderWatermarkMasks();
+});
+$('watermarkCanvas').addEventListener('pointercancel',()=>{watermarkDrawing=null;renderWatermarkMasks();});
+async function loadWatermarkJobs(){
+  try{
+    const data=await api('/api/watermark/jobs');
+    const jobs=data.jobs||[];
+    $('watermarkJobsList').innerHTML=jobs.length?jobs.map(j=>{
+      const id=esc(j.job_id),name=esc(j.filename||'Video');
+      const state=esc(j.status)+' · '+Number(j.progress||0).toFixed(0)+'%';
+      let controls='';
+      if(j.status==='completed'&&j.download_available)controls+='<button class="btn primary" type="button" onclick="downloadWatermarkJob(\''+id+'\')">Download cleaned video</button>';
+      if(['queued','processing','uploading'].includes(j.status))controls+='<button class="btn danger" type="button" onclick="cancelWatermarkJob(\''+id+'\')">Cancel</button>';
+      if(['completed','failed','cancelled','expired'].includes(j.status))controls+='<button class="btn" type="button" onclick="deleteWatermarkJob(\''+id+'\')">Delete</button>';
+      return '<div class="job" style="margin:10px 0"><div class="jobhead"><div class="grow"><b>'+name+'</b><div class="small">'+esc(j.progress_message||'')+'</div></div><span class="pill status">'+state+'</span></div>'+(j.error?'<p class="small error">'+esc(j.error)+'</p>':'')+'<div class="row job-actions">'+controls+'</div></div>';
+    }).join(''):'<p class="small muted">No watermark removals yet.</p>';
+  }catch(e){$('watermarkJobsList').textContent=e.message;}
+}
+async function downloadWatermarkJob(id){
+  try{
+    const data=await api('/api/watermark/jobs/'+encodeURIComponent(id)+'/download-access');
+    const link=document.createElement('a');link.href=data.download_url;link.download='watermark_removed.mp4';
+    document.body.appendChild(link);link.click();link.remove();
+  }catch(e){notify('watermarkMessage',e.message,'error');}
+}
+async function cancelWatermarkJob(id){
+  try{await api('/api/watermark/jobs/'+encodeURIComponent(id)+'/cancel',{method:'POST'});await loadWatermarkJobs();}
+  catch(e){notify('watermarkMessage',e.message,'error');}
+}
+async function deleteWatermarkJob(id){
+  if(!confirm('Delete this watermark-removal result and its stored video?'))return;
+  try{await api('/api/watermark/jobs/'+encodeURIComponent(id),{method:'DELETE'});await loadWatermarkJobs();await loadWatermarkUsage();}
+  catch(e){notify('watermarkMessage',e.message,'error');}
+}
+async function pollWatermarkJob(id){
+  if(watermarkPollTimer)clearInterval(watermarkPollTimer);
+  const check=async()=>{
+    try{
+      const job=await api('/api/watermark/jobs/'+encodeURIComponent(id));
+      notify('watermarkMessage',job.progress_message+' · '+Number(job.progress||0).toFixed(0)+'%');
+      await loadWatermarkJobs();await loadWatermarkUsage();
+      if(['completed','failed','cancelled','expired'].includes(job.status)){
+        clearInterval(watermarkPollTimer);watermarkPollTimer=null;
+        if(job.status==='completed')notify('watermarkMessage','Watermark removal completed. Download your cleaned MP4 below.','success');
+        else if(job.status==='failed')notify('watermarkMessage',job.error||'Watermark removal failed.','error');
+        else notify('watermarkMessage','Watermark removal '+job.status+'.');
+      }
+    }catch(e){notify('watermarkMessage',e.message,'error');}
+  };
+  await check();
+  if(watermarkPollTimer===null) return;
+  watermarkPollTimer=setInterval(check,2500);
+}
+async function submitWatermarkRemoval(){
+  const file=$('watermarkFile').files[0];
+  if(!file||!watermarkMasks.length)return notify('watermarkMessage','Choose a video and mark every watermark area.','error');
+  if(!$('watermarkRights').checked)return notify('watermarkMessage','Confirm that you own or are authorised to edit this video.','error');
+  const body=new FormData();body.append('file',file);body.append('masks',JSON.stringify(watermarkMasks));
+  body.append('rights_confirmed','true');
+  const button=$('watermarkSubmit');button.disabled=true;button.textContent='Uploading video…';
+  notify('watermarkMessage','Uploading video and reserving your allowance…');
+  try{
+    const data=await api('/api/watermark/remove',{method:'POST',body});
+    notify('watermarkMessage','Upload complete. Watermark removal is queued.','success');
+    await loadWatermarkUsage();await loadWatermarkJobs();button.textContent='Remove watermarks';
+    pollWatermarkJob(data.job_id);
+  }catch(e){notify('watermarkMessage',e.message,'error');button.textContent='Remove watermarks';updateWatermarkSubmitState();}
+}
 async function startFromLanding(){const url=$('landingUrl').value.trim();if(!url)return notify('landingMessage','Paste a supported public media URL first.','error');if(!token){showAuth('signup');$('authMessage').textContent='Create an account to submit this job. Your task will continue on the server.';return;}await loadWorkspace();$('videoUrl').value=url;switchTab('transcribe');await submitUrl();}
 async function startUploadFromLanding(){const file=$('landingFile').files[0];if(!file)return notify('landingMessage','Choose a video or audio file first.','error');if(!token){showAuth('signup');$('authMessage').textContent='Create an account to upload and transcribe this file. Your selected file will remain on this page while you sign in.';return;}await loadWorkspace();switchTab('transcribe');await submitUpload(file);}
 async function submitUrl(){const url=$('videoUrl').value.trim();if(!url)return notify('submitMessage','Paste a URL first.','error');$('submitMessage').textContent='Submitting job…';try{const data=await api('/api/transcribe/url',{method:'POST',body:JSON.stringify({url})});notify('submitMessage',`Accepted · Job ID ${data.job_id}. You can close this page; the server will keep processing.`,'success');switchTab('jobs');await loadJobs();await loadUsage();}catch(e){notify('submitMessage',e.message,'error');}}
