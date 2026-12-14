@@ -1040,14 +1040,31 @@ def process_watermark_job(job_id):
             "-c:a", "aac", "-b:a", "192k",
             "-movflags", "+faststart", "-shortest", str(output),
         ]
-        # Capture FFmpeg diagnostics without risking a full stderr pipe
-        # blocking the encoder while processed frames are being streamed.
-        encoder_log = tempfile.TemporaryFile(mode="w+b")
+        # Drain FFmpeg stderr continuously so it cannot block the encoder,
+        # while retaining the final diagnostics even when FFmpeg exits early.
+        encoder_stderr = bytearray()
         process = subprocess.Popen(
             command, stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL, stderr=encoder_log,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
             bufsize=1024 * 1024,
         )
+        def drain_encoder_stderr():
+            try:
+                while True:
+                    chunk = process.stderr.read(4096)
+                    if not chunk:
+                        break
+                    encoder_stderr.extend(chunk)
+                    if len(encoder_stderr) > 65536:
+                        del encoder_stderr[:-65536]
+            except (OSError, ValueError):
+                pass
+        stderr_thread = threading.Thread(
+            target=drain_encoder_stderr,
+            name="watermark-ffmpeg-stderr",
+            daemon=True,
+        )
+        stderr_thread.start()
 
         # The compact detector scans four times per second. Persistent boxes
         # are applied to every frame between scans for consistent reconstruction.
@@ -1108,13 +1125,18 @@ def process_watermark_job(job_id):
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.wait()
-                encoder_error = ""
-                if encoder_log is not None:
-                    encoder_log.flush()
-                    encoder_log.seek(0, os.SEEK_END)
-                    encoder_log.seek(max(0, encoder_log.tell() - 4000))
-                    encoder_error = encoder_log.read().decode("utf-8", "replace").strip()
-                detail = encoder_error[-1500:] if encoder_error else "FFmpeg exited without writing diagnostic output."
+                if process.stderr:
+                    process.stderr.close()
+                stderr_thread.join(timeout=3)
+                encoder_error = bytes(encoder_stderr).decode("utf-8", "replace").strip()
+                detail = encoder_error[-3000:] if encoder_error else (
+                    "FFmpeg produced no stderr. Exit status: "
+                    + str(process.returncode)
+                    + "; source: " + str(source.name)
+                    + "; dimensions: " + str(width) + "x" + str(height)
+                    + "; fps: " + str(round(fps, 3))
+                    + "; frames written: " + str(processed_frames)
+                )
                 raise RuntimeError(
                     f"Video encoder exited early (code {process.returncode}). {detail}"
                 ) from exc
@@ -1140,16 +1162,19 @@ def process_watermark_job(job_id):
             check_watermark_cancelled(job_id)
             time.sleep(0.5)
         return_code = process.wait()
-        encoder_error = ""
-        if encoder_log is not None:
-            encoder_log.flush()
-            encoder_log.seek(0, os.SEEK_END)
-            encoder_log.seek(max(0, encoder_log.tell() - 4000))
-            encoder_error = encoder_log.read().decode("utf-8", "replace").strip()
-            encoder_log.close()
-            encoder_log = None
+        stderr_thread.join(timeout=3)
+        encoder_error = bytes(encoder_stderr).decode("utf-8", "replace").strip()
+        if process.stderr:
+            process.stderr.close()
         if return_code != 0:
-            detail = encoder_error[-1500:] if encoder_error else "FFmpeg did not report a diagnostic."
+            detail = encoder_error[-3000:] if encoder_error else (
+                "FFmpeg produced no stderr. Exit status: "
+                + str(return_code)
+                + "; source: " + str(source.name)
+                + "; dimensions: " + str(width) + "x" + str(height)
+                + "; fps: " + str(round(fps, 3))
+                + "; frames written: " + str(processed_frames)
+            )
             raise RuntimeError("The processed video could not be encoded. " + detail)
 
         check_watermark_cancelled(job_id)
@@ -1200,9 +1225,6 @@ def process_watermark_job(job_id):
                 partial.unlink()
         except OSError:
             pass
-        if encoder_log is not None:
-            encoder_log.close()
-            encoder_log = None
         update_watermark_job(
             job_id, status="cancelled", progress_message="Cancelled by user",
             completed_at=time.time(), cancel_requested=0, error=None,
