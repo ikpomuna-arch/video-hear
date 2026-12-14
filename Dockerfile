@@ -3088,10 +3088,26 @@ async def submit_upload_job(
 @app.post("/api/images/retrieve")
 async def retrieve_images(payload: dict,user=Depends(get_current_user)):
     source_url=_public_http_url(payload.get("url"))
-    page,final_url=_safe_get(source_url,max_bytes=5*1024*1024)
+    page,final_url=_safe_get(source_url,max_bytes=25*1024*1024)
     try:
-        if "html" not in (page.headers.get("Content-Type") or "").lower():
-            raise HTTPException(400,"Paste a public webpage or shared-content link, not a direct non-image file.")
+        page_type=page.headers.get("Content-Type","").lower()
+        if page_type.startswith("image/"):
+            direct_data=page.content
+            ext,mime=_image_extension(page_type,direct_data)
+            if not ext: raise HTTPException(415,"This image format is not supported. Use JPEG, PNG, GIF, WebP or AVIF.")
+            image_id=uuid.uuid4().hex;image_dir=IMAGE_DIR/user["id"];image_dir.mkdir(parents=True,exist_ok=True)
+            file_path=image_dir/(image_id+ext);file_path.write_bytes(direct_data)
+            filename="video-hear-image-"+image_id[:8]+ext
+            conn=get_db()
+            conn.execute("INSERT INTO image_retrievals (id,user_id,source_url,image_url,file_path,filename,mime_type,size_bytes,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (image_id,user["id"],source_url,final_url,str(file_path),filename,mime,len(direct_data),time.time()))
+            conn.commit();conn.close()
+            item={"id":image_id,"filename":filename,"mime_type":mime,"size_bytes":len(direct_data),
+                "preview_url":_image_access_url(image_id,user["id"],"preview"),
+                "download_url":_image_access_url(image_id,user["id"],"download")}
+            return {"source_url":source_url,"count":1,"images":[item],"message":"Retrieved 1 image."}
+        if "html" not in page_type:
+            raise HTTPException(400,"Paste a public webpage or a direct image URL.")
         html=page.content[:5*1024*1024].decode(page.encoding or "utf-8",errors="replace")
     finally: page.close()
     candidates=_extract_image_candidates(final_url,html)
