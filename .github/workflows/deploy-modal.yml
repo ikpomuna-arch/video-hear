@@ -81,6 +81,7 @@ jobs:
             --memory 4096 \
             --target-concurrency none \
             --max-containers 1 \
+            --min-containers 1 \
             --unauthenticated \
             --yes
 
