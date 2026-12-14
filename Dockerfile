@@ -3957,7 +3957,7 @@ async function loadUsage(){try{const u=await api('/api/billing/usage');$('usageC
 
 function imageCardMarkup(item){
  const name=esc(item.filename||'Retrieved image'),size=(Number(item.size_bytes||0)/1024/1024).toFixed(2)+' MB';
- return '<article class="job"><img src="'+esc(item.preview_url||'')+'" alt="'+name+'" loading="lazy" style="width:100%;max-height:340px;object-fit:contain;background:#101712;border-radius:12px"><div class="jobhead" style="margin-top:10px"><div class="grow"><b>'+name+'</b><div class="small">'+size+'</div></div></div><a class="btn primary" href="'+esc(item.download_url||'')+'" download="'+name+'">Download image</a></article>';
+ return '<article class="job image-card" data-image-id="'+esc(item.id||'')+'"><img src="'+esc(item.preview_url||'')+'" alt="'+name+'" loading="lazy" style="width:100%;max-height:340px;object-fit:contain;background:#101712;border-radius:12px"><div class="jobhead" style="margin-top:10px"><div class="grow"><b>'+name+'</b><div class="small">'+size+'</div></div></div><div class="row"><a class="btn primary" href="'+esc(item.download_url||'')+'" download="'+name+'">Download image</a><button class="btn" type="button" onclick="deleteImage(\''+esc(item.id||'')+'\')">Delete permanently</button></div></article>';
 }
 async function retrieveImages(){
  const url=$('imageSourceUrl').value.trim();if(!url)return notify('imageMessage','Paste a public webpage or image URL first.','error');
@@ -3973,6 +3973,15 @@ async function retrieveImages(){
 async function loadRecentImages(){
  try{const data=await api('/api/images/recent');$('recentImages').innerHTML=(data.images||[]).map(imageCardMarkup).join('')||'<p class="small muted">No retrieved images yet.</p>';}
  catch(e){$('recentImages').textContent=e.message;}
+}
+async function deleteImage(imageId){
+ if(!imageId||!confirm('Permanently delete this image from Video Hear? This cannot be undone.'))return;
+ try{
+  await api('/api/images/'+encodeURIComponent(imageId),{method:'DELETE'});
+  document.querySelectorAll('.image-card').forEach(card=>{if(card.dataset.imageId===imageId)card.remove();});
+  await loadRecentImages();
+  notify('imageMessage','Image permanently deleted.','success');
+ }catch(e){notify('imageMessage','Delete failed: '+e.message,'error');}
 }
 
 async function loadWatermarkUsage(){
