@@ -168,7 +168,8 @@ from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from contextlib import asynccontextmanager
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urljoin
+from html.parser import HTMLParser
 
 import bcrypt
 import jwt
@@ -197,7 +198,8 @@ DB_PATH = Path(os.getenv("DATABASE_PATH", str(DATA_DIR / "video_hear.db")))
 JOBS_DIR = Path(os.getenv("JOBS_DIR", str(DATA_DIR / "jobs")))
 TMP_DIR = Path(os.getenv("TMP_DIR", str(DATA_DIR / "tmp")))
 WATERMARK_DIR = JOBS_DIR / "watermark"
-for directory in (DB_PATH.parent, JOBS_DIR, TMP_DIR, WATERMARK_DIR):
+IMAGE_DIR = JOBS_DIR / "images"
+for directory in (DB_PATH.parent, JOBS_DIR, TMP_DIR, WATERMARK_DIR, IMAGE_DIR):
     directory.mkdir(parents=True, exist_ok=True)
 
 WHISPER_MODEL_NAME = os.getenv("WHISPER_MODEL", "small")
@@ -411,6 +413,12 @@ def init_db():
         )
     """)
     ensure_columns(conn, "watermark_jobs", {"quota_consumed": "INTEGER DEFAULT 0"})
+    conn.execute("""CREATE TABLE IF NOT EXISTS image_retrievals (
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL, source_url TEXT NOT NULL,
+        image_url TEXT NOT NULL, file_path TEXT NOT NULL, filename TEXT NOT NULL,
+        mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, created_at REAL NOT NULL
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_image_user_created ON image_retrievals(user_id, created_at DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_watermark_user_created ON watermark_jobs(user_id, created_at DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_watermark_queue ON watermark_jobs(status, created_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_user_created ON jobs(user_id, created_at DESC)")
@@ -2426,6 +2434,88 @@ async def app_lifespan(app):
                 pass
 
 
+
+class SharedImageParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.images=[]
+    def handle_starttag(self,tag,attrs):
+        values={str(k).lower():(v or "") for k,v in attrs}
+        if tag.lower()=="meta":
+            key=(values.get("property") or values.get("name") or "").lower()
+            if key in ("og:image","og:image:url","og:image:secure_url","twitter:image","twitter:image:src"):
+                self.images.append(values.get("content",""))
+        elif tag.lower() in ("img","source"):
+            for key in ("src","data-src","data-original","data-lazy-src"):
+                if values.get(key): self.images.append(values[key])
+            for item in values.get("srcset","").split(","):
+                candidate=item.strip().split(" ")[0]
+                if candidate: self.images.append(candidate)
+
+def _public_http_url(raw_url):
+    value=str(raw_url or "").strip();parsed=urlparse(value)
+    if parsed.scheme not in ("http","https") or not parsed.hostname or parsed.username or parsed.password or len(value)>4096:
+        raise HTTPException(400,"Enter a valid public HTTP or HTTPS link.")
+    try:
+        addresses=socket.getaddrinfo(parsed.hostname,parsed.port or (443 if parsed.scheme=="https" else 80),type=socket.SOCK_STREAM)
+        if not addresses: raise ValueError("No DNS records")
+        for item in addresses:
+            if not ipaddress.ip_address(item[4][0].split("%")[0]).is_global: raise ValueError("Private address")
+    except Exception: raise HTTPException(400,"This link does not resolve to a safe public internet address.")
+    return value
+
+def _safe_get(url,stream=False,max_bytes=5*1024*1024):
+    current=url
+    headers={"User-Agent":"facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+             "Accept":"text/html,application/xhtml+xml,image/avif,image/webp,image/apng,image/*,*/*;q=0.8"}
+    for _ in range(5):
+        _public_http_url(current)
+        try: response=requests.get(current,headers=headers,timeout=(8,25),allow_redirects=False,stream=stream)
+        except requests.RequestException as exc: raise HTTPException(502,"The source website could not be reached: "+str(exc)[:180])
+        if response.is_redirect or response.is_permanent_redirect:
+            location=response.headers.get("Location");response.close()
+            if not location: raise HTTPException(502,"The source website returned an invalid redirect.")
+            current=urljoin(current,location);continue
+        length=response.headers.get("Content-Length")
+        if length and length.isdigit() and int(length)>max_bytes:
+            response.close();raise HTTPException(413,"The source page or image exceeds the retrieval size limit.")
+        return response,current
+    raise HTTPException(502,"The source website redirected too many times.")
+
+def _image_extension(content_type,data):
+    mime=(content_type or "").split(";")[0].strip().lower()
+    if data.startswith(b"\xff\xd8\xff"): return ".jpg","image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"): return ".png","image/png"
+    if data.startswith((b"GIF87a",b"GIF89a")): return ".gif","image/gif"
+    if data.startswith(b"RIFF") and data[8:12]==b"WEBP": return ".webp","image/webp"
+    if len(data)>12 and data[4:8]==b"ftyp" and data[8:12] in (b"avif",b"avis"): return ".avif","image/avif"
+    allowed={"image/jpeg":".jpg","image/png":".png","image/gif":".gif","image/webp":".webp","image/avif":".avif"}
+    return (allowed[mime],mime) if mime in allowed else (None,None)
+
+def _extract_image_candidates(page_url,html):
+    parser=SharedImageParser()
+    try: parser.feed(html)
+    except Exception: pass
+    candidates=list(parser.images)
+    decoded=html.replace("\\/","/").replace("\\u0026","&").replace("&amp;","&")
+    for match in re.findall(r'https?://[^\s"\'<>\\]+',decoded):
+        candidate=match.rstrip("),;]");host=(urlparse(candidate).hostname or "").lower();path=urlparse(candidate).path.lower()
+        if host.endswith(("fbcdn.net","fbsbx.com","cdninstagram.com")) or re.search(r"\.(jpe?g|png|webp|gif|avif)$",path):
+            candidates.append(candidate)
+    result=[];seen=set()
+    for candidate in candidates:
+        candidate=urljoin(page_url,str(candidate).strip())
+        if candidate.startswith("data:") or candidate in seen or urlparse(candidate).scheme not in ("http","https"): continue
+        seen.add(candidate);result.append(candidate)
+        if len(result)>=20: break
+    return result
+
+def _image_access_url(row_id,user_id,scope):
+    expires=datetime.now(timezone.utc)+timedelta(hours=12)
+    signed=jwt.encode({"sub":user_id,"image":row_id,"scope":scope,"exp":expires},SECRET_KEY,algorithm=JWT_ALGORITHM)
+    return f"/api/images/{row_id}/{scope}?token={signed}"
+
+
 app = FastAPI(
     title="Video Hear API",
     description="Durable media transcription with reconnectable REST jobs, developer API and MCP.",
@@ -2994,6 +3084,80 @@ async def submit_upload_job(
         await file.close()
 
 
+
+@app.post("/api/images/retrieve")
+async def retrieve_images(payload: dict,user=Depends(get_current_user)):
+    source_url=_public_http_url(payload.get("url"))
+    page,final_url=_safe_get(source_url,max_bytes=5*1024*1024)
+    try:
+        if "html" not in (page.headers.get("Content-Type") or "").lower():
+            raise HTTPException(400,"Paste a public webpage or shared-content link, not a direct non-image file.")
+        html=page.content[:5*1024*1024].decode(page.encoding or "utf-8",errors="replace")
+    finally: page.close()
+    candidates=_extract_image_candidates(final_url,html)
+    if not candidates:
+        raise HTTPException(422,"No public image was exposed by this page. It may require sign-in or load media only inside a protected app session.")
+    saved=[]
+    for image_url in candidates[:10]:
+        try:
+            response,resolved_url=_safe_get(image_url,stream=True,max_bytes=25*1024*1024)
+            try:
+                content_type=response.headers.get("Content-Type","")
+                if not content_type.lower().startswith("image/"): continue
+                chunks=[];total=0
+                for chunk in response.iter_content(256*1024):
+                    if not chunk: continue
+                    total+=len(chunk)
+                    if total>25*1024*1024: raise HTTPException(413,"An image exceeds the 25 MB per-image limit.")
+                    chunks.append(chunk)
+                data=b"".join(chunks)
+            finally: response.close()
+            ext,mime=_image_extension(content_type,data)
+            if not ext or not data: continue
+            image_id=uuid.uuid4().hex;image_dir=IMAGE_DIR/user["id"];image_dir.mkdir(parents=True,exist_ok=True)
+            file_path=image_dir/(image_id+ext);file_path.write_bytes(data)
+            filename="video-hear-image-"+image_id[:8]+ext
+            conn=get_db()
+            conn.execute("""INSERT INTO image_retrievals
+                (id,user_id,source_url,image_url,file_path,filename,mime_type,size_bytes,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?)""",
+                (image_id,user["id"],source_url,resolved_url,str(file_path),filename,mime,len(data),time.time()))
+            conn.commit();conn.close()
+            saved.append({"id":image_id,"filename":filename,"mime_type":mime,"size_bytes":len(data),
+                "preview_url":_image_access_url(image_id,user["id"],"preview"),
+                "download_url":_image_access_url(image_id,user["id"],"download")})
+        except Exception: continue
+    if not saved: raise HTTPException(422,"The page did not expose a downloadable image. It may block automated retrieval.")
+    return {"source_url":source_url,"count":len(saved),"images":saved,"message":f"Retrieved {len(saved)} image(s)."}
+
+@app.get("/api/images/recent")
+async def recent_images(user=Depends(get_current_user)):
+    conn=get_db()
+    rows=conn.execute("SELECT id,filename,mime_type,size_bytes,created_at FROM image_retrievals WHERE user_id=? ORDER BY created_at DESC LIMIT 30",(user["id"],)).fetchall()
+    conn.close()
+    return {"images":[{"id":r["id"],"filename":r["filename"],"mime_type":r["mime_type"],"size_bytes":r["size_bytes"],
+        "preview_url":_image_access_url(r["id"],user["id"],"preview"),
+        "download_url":_image_access_url(r["id"],user["id"],"download")} for r in rows]}
+
+@app.get("/api/images/{image_id}/preview")
+@app.get("/api/images/{image_id}/download")
+async def image_file(request: Request,image_id: str,token: str=Query(...)):
+    try: claims=jwt.decode(token,SECRET_KEY,algorithms=[JWT_ALGORITHM])
+    except Exception: raise HTTPException(401,"This image link has expired. Retrieve it again.")
+    scope="preview" if request.url.path.endswith("/preview") else "download"
+    if claims.get("scope")!=scope or claims.get("image")!=image_id or not claims.get("sub"):
+        raise HTTPException(403,"This image link is not valid.")
+    conn=get_db();row=conn.execute("SELECT * FROM image_retrievals WHERE id=? AND user_id=?",(image_id,claims["sub"])).fetchone();conn.close()
+    if not row: raise HTTPException(404,"Image not found.")
+    path=Path(row["file_path"])
+    try: path.resolve().relative_to((IMAGE_DIR/claims["sub"]).resolve())
+    except (ValueError,OSError): raise HTTPException(404,"Image unavailable.")
+    if not path.is_file() or time.time()-float(row["created_at"])>86400:
+        raise HTTPException(410,"This retrieved image has expired. Paste the source link again.")
+    if scope=="preview":
+        return FileResponse(path,media_type=row["mime_type"],headers={"Cache-Control":"private, max-age=300","X-Content-Type-Options":"nosniff"})
+    return FileResponse(path,media_type=row["mime_type"],filename=row["filename"],headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
+
 @app.get("/api/watermark/usage")
 async def watermark_usage(user=Depends(get_current_user)):
     return watermark_usage_snapshot(user)
@@ -3535,6 +3699,7 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
   <nav class="tabs">
     <button class="tab active" data-tab="transcribe" onclick="switchTab('transcribe')">Transcribe</button>
     <button class="tab" data-tab="watermark" onclick="switchTab('watermark')">Watermark remover</button>
+    <button class="tab" data-tab="images" onclick="switchTab('images')">Image downloader</button>
     <button class="tab" data-tab="jobs" onclick="switchTab('jobs')">My jobs</button>
     <button class="tab" data-tab="account" onclick="switchTab('account')">Account</button>
     <button class="tab" data-tab="developer" onclick="switchTab('developer')">Developer</button>
@@ -3580,6 +3745,19 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
     <div id="watermarkJobsList"><p class="small muted">Your processed videos will appear here.</p></div>
     <p class="small muted" style="margin-top:14px">Free: one successful removal per UTC day. Pro: 100 per month. Scale: 500 per month. Completed files are kept for 7 days. Detection can miss unusual overlays, and visual artifacts may remain; output is re-encoded as MP4.</p>
     <p class="small muted">Model credits: <a href="https://huggingface.co/mnemic/watermarks_yolov8" target="_blank" rel="noopener">mnemic's YOLOv8 watermark detector</a> (CC BY 4.0, converted to ONNX) and <a href="https://huggingface.co/andraniksargsyan/migan" target="_blank" rel="noopener">MI-GAN by Picsart AI Research</a> (MIT). The models are bundled locally; no paid AI inference API is required.</p>
+  </section>
+
+
+  <section id="tab-images" class="glass panel hidden">
+    <div class="eyebrow">Image retrieval</div><h2>Image downloader</h2>
+    <p class="muted">Paste a public shared-page link or direct image URL. Video Hear finds publicly exposed images, previews them and prepares downloads.</p>
+    <label class="small" for="imageSourceUrl">Image or shared-page link</label>
+    <div class="row mobilecol" style="margin-top:7px"><input id="imageSourceUrl" class="field grow" type="url" placeholder="Paste a Meta AI, Facebook, Pinterest or image link"><button id="imageRetrieveButton" class="btn primary" type="button" onclick="retrieveImages()">Find images</button></div>
+    <p class="small muted">Public pages only. Login-only or protected content cannot be accessed. Up to 10 images per page; 25 MB per image. Files are kept for 24 hours.</p>
+    <p id="imageMessage" class="small" role="status" aria-live="polite"></p><div id="imageResults" class="grid"></div>
+    <div style="height:1px;background:var(--line);margin:22px 0"></div>
+    <div class="row mobilecol"><h3 class="grow">Recent image downloads</h3><button class="btn" type="button" onclick="loadRecentImages()">Refresh</button></div>
+    <div id="recentImages" class="grid"><p class="small muted">Your retrieved images will appear here.</p></div>
   </section>
 
   <section id="tab-jobs" class="glass panel hidden">
@@ -3668,7 +3846,7 @@ function toggleAuthMode(){showAuth(authMode==='signup'?'login':'signup');}
 async function submitAuth(){const email=$('authEmail').value.trim(),password=$('authPassword').value,name=$('authName').value.trim();try{const path=authMode==='signup'?'/api/auth/signup':'/api/auth/login';const data=await api(path,{method:'POST',body:JSON.stringify({email,password,name})});token=data.token;localStorage.setItem('vh_token',token);hideAuth();await loadWorkspace();}catch(e){notify('authMessage',e.message,'error');}}
 async function logout(){try{await api('/api/auth/logout',{method:'POST'});}catch(e){}localStorage.removeItem('vh_token');token='';currentUser=null;if(pollTimer)clearInterval(pollTimer);if(watermarkPollTimer)clearInterval(watermarkPollTimer);$('dashboard').classList.add('hidden');$('landing').classList.remove('hidden');$('topActions').classList.remove('hidden');}
 async function loadWorkspace(){try{const me=await api('/api/auth/me');currentUser=me.user;$('landing').classList.add('hidden');$('dashboard').classList.remove('hidden');$('topActions').classList.add('hidden');$('userLine').textContent='Signed in as '+currentUser.email;$('accountEmail').value=currentUser.email;$('endpointInfo').textContent=`REST base: ${location.origin}/v1\nMCP endpoint: ${location.origin}/mcp/\nAuthentication: X-API-Key: vh_live_… or Authorization: Bearer vh_live_…\nSubmit: POST /v1/jobs  { "url": "https://…" }\nPoll: GET /v1/jobs/{job_id}\nLong poll: GET /v1/jobs/{job_id}/wait?after_progress=…&timeout=20\nUsage: GET /v1/usage`;await Promise.all([loadUsage(),loadJobs(),loadKeys(),loadBillingProviders(),loadWatermarkUsage(),loadWatermarkJobs()]);if(pollTimer)clearInterval(pollTimer);pollTimer=setInterval(()=>{if(token)refreshActiveJobs();},2800);checkPaystackReturn();}catch(e){token='';localStorage.removeItem('vh_token');$('landing').classList.remove('hidden');$('dashboard').classList.add('hidden');$('topActions').classList.remove('hidden');}}
-function switchTab(name){activeTab=name;document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));['transcribe','watermark','jobs','account','developer','billing'].forEach(n=>$('tab-'+n).classList.toggle('hidden',n!==name));if(name==='jobs')loadJobs();if(name==='watermark'){loadWatermarkUsage();loadWatermarkJobs();}}
+function switchTab(name){activeTab=name;document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));['transcribe','watermark','images','jobs','account','developer','billing'].forEach(n=>$('tab-'+n).classList.toggle('hidden',n!==name));if(name==='jobs')loadJobs();if(name==='watermark'){loadWatermarkUsage();loadWatermarkJobs();}if(name==='images')loadRecentImages();}
 function applyBillingPrices(data){
   const currency=data.currency;
   const prices=data.prices||{};
@@ -3716,6 +3894,27 @@ async function loadBillingProviders(){
   }
 }
 async function loadUsage(){try{const u=await api('/api/billing/usage');$('usageCount').textContent=`${u.used} / ${u.limit}`;$('usageBar').style.width=u.percent+'%';$('usageHint').textContent=`${u.remaining} jobs available · ${u.reserved} queued or processing · ${u.minutes_processed} media minutes processed this month`;$('planName').textContent=u.plan.toUpperCase();$('planLimits').textContent=`${u.max_minutes_per_job} min max per job · ${u.job_slots} queued/running job slots · ${u.api_key_limit} API keys`;}catch(e){notify('submitMessage',e.message,'error');}}
+
+function imageCardMarkup(item){
+ const name=esc(item.filename||'Retrieved image'),size=(Number(item.size_bytes||0)/1024/1024).toFixed(2)+' MB';
+ return '<article class="job"><img src="'+esc(item.preview_url||'')+'" alt="'+name+'" loading="lazy" style="width:100%;max-height:340px;object-fit:contain;background:#101712;border-radius:12px"><div class="jobhead" style="margin-top:10px"><div class="grow"><b>'+name+'</b><div class="small">'+size+'</div></div></div><a class="btn primary" href="'+esc(item.download_url||'')+'" download="'+name+'">Download image</a></article>';
+}
+async function retrieveImages(){
+ const url=$('imageSourceUrl').value.trim();if(!url)return notify('imageMessage','Paste a public webpage or image URL first.','error');
+ const button=$('imageRetrieveButton');button.disabled=true;button.textContent='Finding images…';$('imageResults').innerHTML='';
+ notify('imageMessage','Checking the page and retrieving available images…');
+ try{
+  const data=await api('/api/images/retrieve',{method:'POST',body:JSON.stringify({url})});
+  $('imageResults').innerHTML=(data.images||[]).map(imageCardMarkup).join('');
+  notify('imageMessage',data.message+' Preview and download are ready.','success');await loadRecentImages();
+ }catch(e){notify('imageMessage',e.message,'error');}
+ finally{button.disabled=false;button.textContent='Find images';}
+}
+async function loadRecentImages(){
+ try{const data=await api('/api/images/recent');$('recentImages').innerHTML=(data.images||[]).map(imageCardMarkup).join('')||'<p class="small muted">No retrieved images yet.</p>';}
+ catch(e){$('recentImages').textContent=e.message;}
+}
+
 async function loadWatermarkUsage(){
   try{
     const data=await api('/api/watermark/usage');
