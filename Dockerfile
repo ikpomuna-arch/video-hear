@@ -163,6 +163,7 @@ import socket
 import ipaddress
 import threading
 import subprocess
+import tempfile
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from contextlib import asynccontextmanager
@@ -980,6 +981,7 @@ def process_watermark_job(job_id):
 
     job = dict(row)
     process = None
+    encoder_log = None
     capture = None
     detected_count = 0
     processed_frames = 0
@@ -1029,15 +1031,21 @@ def process_watermark_job(job_id):
             "-i", str(source),
             "-map", "0:v:0", "-map", "1:a?",
             "-map_metadata", "1", "-map_chapters", "1",
+            # Pad an early-ending source audio stream so -shortest follows the
+            # processed video pipe instead of closing it before all frames arrive.
+            "-af", "apad",
             "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
             "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k",
             "-movflags", "+faststart", "-shortest", str(output),
         ]
+        # Capture FFmpeg diagnostics without risking a full stderr pipe
+        # blocking the encoder while processed frames are being streamed.
+        encoder_log = tempfile.TemporaryFile(mode="w+b")
         process = subprocess.Popen(
             command, stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            stdout=subprocess.DEVNULL, stderr=encoder_log,
             bufsize=1024 * 1024,
         )
 
@@ -1085,7 +1093,31 @@ def process_watermark_job(job_id):
             try:
                 process.stdin.write(processed.tobytes())
             except (BrokenPipeError, OSError) as exc:
-                raise RuntimeError("The video encoder stopped unexpectedly. Try exporting the source as MP4 or WebM.") from exc
+                # FFmpeg has closed its input pipe. Wait for its exit and surface
+                # the actual diagnostic instead of hiding the encoder failure.
+                try:
+                    process.stdin.close()
+                except Exception:
+                    pass
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                encoder_error = ""
+                if encoder_log is not None:
+                    encoder_log.flush()
+                    encoder_log.seek(0, os.SEEK_END)
+                    encoder_log.seek(max(0, encoder_log.tell() - 4000))
+                    encoder_error = encoder_log.read().decode("utf-8", "replace").strip()
+                detail = encoder_error[-1500:] if encoder_error else "FFmpeg exited without writing diagnostic output."
+                raise RuntimeError(
+                    f"Video encoder exited early (code {process.returncode}). {detail}"
+                ) from exc
 
             processed_frames += 1
             if processed_frames % 5 == 0:
@@ -1107,10 +1139,18 @@ def process_watermark_job(job_id):
         while process.poll() is None:
             check_watermark_cancelled(job_id)
             time.sleep(0.5)
-        encoder_error = process.stderr.read().decode("utf-8", "replace") if process.stderr else ""
         return_code = process.wait()
+        encoder_error = ""
+        if encoder_log is not None:
+            encoder_log.flush()
+            encoder_log.seek(0, os.SEEK_END)
+            encoder_log.seek(max(0, encoder_log.tell() - 4000))
+            encoder_error = encoder_log.read().decode("utf-8", "replace").strip()
+            encoder_log.close()
+            encoder_log = None
         if return_code != 0:
-            raise RuntimeError("The processed video could not be encoded. " + encoder_error[-1200:])
+            detail = encoder_error[-1500:] if encoder_error else "FFmpeg did not report a diagnostic."
+            raise RuntimeError("The processed video could not be encoded. " + detail)
 
         check_watermark_cancelled(job_id)
         if processed_frames == 0:
@@ -1160,6 +1200,9 @@ def process_watermark_job(job_id):
                 partial.unlink()
         except OSError:
             pass
+        if encoder_log is not None:
+            encoder_log.close()
+            encoder_log = None
         update_watermark_job(
             job_id, status="cancelled", progress_message="Cancelled by user",
             completed_at=time.time(), cancel_requested=0, error=None,
@@ -1185,6 +1228,9 @@ def process_watermark_job(job_id):
                 partial.unlink()
         except OSError:
             pass
+        if encoder_log is not None:
+            encoder_log.close()
+            encoder_log = None
         update_watermark_job(
             job_id, status="failed", progress_message="Watermark removal failed",
             error=str(exc)[:1500], completed_at=time.time(),
