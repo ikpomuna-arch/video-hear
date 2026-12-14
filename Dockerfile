@@ -418,6 +418,7 @@ def init_db():
         image_url TEXT NOT NULL, file_path TEXT NOT NULL, filename TEXT NOT NULL,
         mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, created_at REAL NOT NULL
     )""")
+    ensure_columns(conn, "image_retrievals", {"sha256": "TEXT"})
     conn.execute("CREATE INDEX IF NOT EXISTS idx_image_user_created ON image_retrievals(user_id, created_at DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_watermark_user_created ON watermark_jobs(user_id, created_at DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_watermark_queue ON watermark_jobs(status, created_at)")
@@ -3095,12 +3096,18 @@ async def retrieve_images(payload: dict,user=Depends(get_current_user)):
             direct_data=page.content
             ext,mime=_image_extension(page_type,direct_data)
             if not ext: raise HTTPException(415,"This image format is not supported. Use JPEG, PNG, GIF, WebP or AVIF.")
+            digest=hashlib.sha256(direct_data).hexdigest()
+            conn=get_db()
+            duplicate=conn.execute("SELECT id FROM image_retrievals WHERE user_id=? AND sha256=? LIMIT 1",(user["id"],digest)).fetchone()
+            conn.close()
+            if duplicate:
+                return {"source_url":source_url,"count":0,"duplicate_count":1,"images":[],"message":"This exact image is already in your image history."}
             image_id=uuid.uuid4().hex;image_dir=IMAGE_DIR/user["id"];image_dir.mkdir(parents=True,exist_ok=True)
             file_path=image_dir/(image_id+ext);file_path.write_bytes(direct_data)
             filename="video-hear-image-"+image_id[:8]+ext
             conn=get_db()
-            conn.execute("INSERT INTO image_retrievals (id,user_id,source_url,image_url,file_path,filename,mime_type,size_bytes,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                (image_id,user["id"],source_url,final_url,str(file_path),filename,mime,len(direct_data),time.time()))
+            conn.execute("INSERT INTO image_retrievals (id,user_id,source_url,image_url,file_path,filename,mime_type,size_bytes,created_at,sha256) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (image_id,user["id"],source_url,final_url,str(file_path),filename,mime,len(direct_data),time.time(),digest))
             conn.commit();conn.close()
             item={"id":image_id,"filename":filename,"mime_type":mime,"size_bytes":len(direct_data),
                 "preview_url":_image_access_url(image_id,user["id"],"preview"),
@@ -3113,7 +3120,7 @@ async def retrieve_images(payload: dict,user=Depends(get_current_user)):
     candidates=_extract_image_candidates(final_url,html)
     if not candidates:
         raise HTTPException(422,"No public image was exposed by this page. It may require sign-in or load media only inside a protected app session.")
-    saved=[]
+    saved=[];duplicate_count=0;seen_hashes=set()
     for image_url in candidates[:10]:
         try:
             response,resolved_url=_safe_get(image_url,stream=True,max_bytes=25*1024*1024)
@@ -3130,21 +3137,58 @@ async def retrieve_images(payload: dict,user=Depends(get_current_user)):
             finally: response.close()
             ext,mime=_image_extension(content_type,data)
             if not ext or not data: continue
+            digest=hashlib.sha256(data).hexdigest()
+            if digest in seen_hashes:
+                duplicate_count+=1
+                continue
+            seen_hashes.add(digest)
+            conn=get_db()
+            duplicate=conn.execute("SELECT id FROM image_retrievals WHERE user_id=? AND sha256=? LIMIT 1",(user["id"],digest)).fetchone()
+            conn.close()
+            if duplicate:
+                duplicate_count+=1
+                continue
             image_id=uuid.uuid4().hex;image_dir=IMAGE_DIR/user["id"];image_dir.mkdir(parents=True,exist_ok=True)
             file_path=image_dir/(image_id+ext);file_path.write_bytes(data)
             filename="video-hear-image-"+image_id[:8]+ext
             conn=get_db()
             conn.execute("""INSERT INTO image_retrievals
-                (id,user_id,source_url,image_url,file_path,filename,mime_type,size_bytes,created_at)
-                VALUES (?,?,?,?,?,?,?,?,?)""",
-                (image_id,user["id"],source_url,resolved_url,str(file_path),filename,mime,len(data),time.time()))
+                (id,user_id,source_url,image_url,file_path,filename,mime_type,size_bytes,created_at,sha256)
+                VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (image_id,user["id"],source_url,resolved_url,str(file_path),filename,mime,len(data),time.time(),digest))
             conn.commit();conn.close()
             saved.append({"id":image_id,"filename":filename,"mime_type":mime,"size_bytes":len(data),
                 "preview_url":_image_access_url(image_id,user["id"],"preview"),
                 "download_url":_image_access_url(image_id,user["id"],"download")})
         except Exception: continue
-    if not saved: raise HTTPException(422,"The page did not expose a downloadable image. It may block automated retrieval.")
-    return {"source_url":source_url,"count":len(saved),"images":saved,"message":f"Retrieved {len(saved)} image(s)."}
+    if not saved and duplicate_count==0: raise HTTPException(422,"The page did not expose a downloadable image. It may block automated retrieval.")
+    message=f"Retrieved {len(saved)} new image(s)."
+    if duplicate_count: message+=f" Skipped {duplicate_count} duplicate(s)."
+    return {"source_url":source_url,"count":len(saved),"duplicate_count":duplicate_count,"images":saved,"message":message}
+
+
+@app.delete("/api/images/{image_id}")
+async def delete_image(image_id: str,user=Depends(get_current_user)):
+    conn=get_db()
+    row=conn.execute("SELECT file_path FROM image_retrievals WHERE id=? AND user_id=?",(image_id,user["id"])).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(404,"Image not found in your account.")
+    path=Path(row["file_path"])
+    try:
+        path.resolve().relative_to((IMAGE_DIR/user["id"]).resolve())
+    except (ValueError,OSError):
+        conn.close()
+        raise HTTPException(404,"Image file is unavailable.")
+    try:
+        if path.exists(): path.unlink()
+        conn.execute("DELETE FROM image_retrievals WHERE id=? AND user_id=?",(image_id,user["id"]))
+        conn.commit()
+    except Exception:
+        conn.rollback();conn.close()
+        raise HTTPException(500,"Could not permanently delete this image. Please retry.")
+    conn.close()
+    return {"deleted":True,"id":image_id,"message":"Image permanently deleted."}
 
 @app.get("/api/images/recent")
 async def recent_images(user=Depends(get_current_user)):
