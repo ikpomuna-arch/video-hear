@@ -1,4 +1,4 @@
-import asyncio, base64, concurrent.futures, hashlib, html, ipaddress, json, logging, mimetypes, os, re, shutil, socket, sqlite3, subprocess, tempfile, time, uuid
+import asyncio, base64, concurrent.futures, hashlib, html, ipaddress, json, logging, mimetypes, os, re, shutil, socket, sqlite3, subprocess, tempfile, time, uuid, zipfile
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from urllib.parse import urlparse, urljoin
@@ -50,7 +50,10 @@ def init_motionit_db():
       revision INTEGER DEFAULT 0, feedback_json TEXT DEFAULT '[]', stage TEXT DEFAULT 'queued',
       stage_title TEXT DEFAULT 'Queued', progress REAL DEFAULT 0, cancel_requested INTEGER DEFAULT 0,
       output_path TEXT, output_name TEXT, error TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL,
-      approved_at REAL, completed_at REAL)""")
+      approved_at REAL, completed_at REAL, parent_task_id TEXT)""")
+    task_columns={r[1] for r in c.execute("PRAGMA table_info(motionit_tasks)").fetchall()}
+    if "parent_task_id" not in task_columns:
+        c.execute("ALTER TABLE motionit_tasks ADD COLUMN parent_task_id TEXT")
     c.execute("""CREATE TABLE IF NOT EXISTS motionit_events(
       id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, kind TEXT NOT NULL,
       title TEXT NOT NULL, message TEXT NOT NULL, stage TEXT NOT NULL,
@@ -578,6 +581,41 @@ def _render(tid,project,out):
     if not out.is_file() or out.stat().st_size<1024: raise RuntimeError("HyperFrames did not produce a valid MP4.")
 
 
+def _review_render(owner,tid,video_path,plan):
+    """Inspect sampled rendered frames with the local vision model; return actionable QC, not a fake progress state."""
+    probe=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(video_path)],capture_output=True,text=True,timeout=25,check=True)
+    duration=max(1.0,float(probe.stdout.strip() or 1))
+    points=sorted(set([min(.8,duration*.12),duration*.38,duration*.68,max(.2,duration-.65)]))
+    blocks=[{"type":"text","text":"Review this actual rendered video cut against the approved brief and storyboard. Inspect the sampled frames for legibility, visual hierarchy, composition, continuity, scene variety and obvious rendering defects. Do not invent motion that cannot be inferred from the samples. Return JSON only: {approved:boolean, issues:string[], revision_instructions:string}. Approve only if the visible frames are coherent and usable. Approved plan: "+json.dumps({"title":plan.get("title"),"brief":plan.get("concept"),"direction":plan.get("creative_direction"),"scenes":plan.get("scenes")},ensure_ascii=False)[:7000]}]
+    for i,sec in enumerate(points):
+        with tempfile.NamedTemporaryFile(suffix=".jpg",delete=False) as tmp: frame=Path(tmp.name)
+        try:
+            subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-ss",str(sec),"-i",str(video_path),"-frames:v","1","-vf","scale=960:960:force_original_aspect_ratio=decrease","-q:v","6","-y",str(frame)],capture_output=True,timeout=35,check=True)
+            blocks.append({"type":"text","text":f"Rendered frame {i+1} at {sec:.1f}s"})
+            blocks.append({"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"+base64.b64encode(frame.read_bytes()).decode()}})
+        finally:
+            frame.unlink(missing_ok=True)
+    message=_llm(owner,[{"role":"system","content":"You are Motionit's independent video quality-control editor. Inspect only the supplied rendered frames and approved plan. Return concise actionable JSON. Never reveal hidden reasoning."},{"role":"user","content":blocks}],json_mode=True,max_tokens=1200)
+    result=_json(message.get("content"))
+    return {"approved":bool(result.get("approved")),"issues":[str(x)[:300] for x in (result.get("issues") or [])[:8]],"revision_instructions":str(result.get("revision_instructions") or "")[:1800]}
+
+
+def _package_project(folder,plan,task_id,review):
+    archive=folder/"motionit-editable-project.zip"
+    readme=("Motionit editable project\\n\\n"
+      "Open index.html in a local web server or import the HTML composition into a compatible HyperFrames workflow. "
+      "The composition source, GSAP runtime, local media assets, soundtrack, narration, render and project manifest are included.\\n"
+      "Edit index.html to change scene markup and GSAP timelines. Re-render with the included HyperFrames project configuration.\\n")
+    manifest={"project_id":task_id,"title":plan.get("title"),"aspect_ratio":plan.get("aspect_ratio"),"width":plan.get("width"),"height":plan.get("height"),"duration_seconds":plan.get("duration_seconds"),"quality_review":review}
+    (folder/"motionit-project.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding="utf-8")
+    (folder/"README-EDITING.txt").write_text(readme,encoding="utf-8")
+    with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=6) as z:
+        for path in folder.rglob("*"):
+            if path.is_file() and path != archive and "attachments" not in path.relative_to(folder).parts:
+                z.write(path,path.relative_to(folder).as_posix())
+    return archive
+
+
 def _production_worker(tid):
     c=db()
     claimed=c.execute("UPDATE motionit_tasks SET status='running',stage='asset_preparation',stage_title='Preparing approved production',progress=2,updated_at=? WHERE id=? AND status='queued'",(time.time(),tid))
@@ -648,12 +686,34 @@ def _production_worker(tid):
         _push(tid,"stage","Rendering your video","HyperFrames is capturing the HTML composition with headless Chromium and encoding the MP4.","rendering",62)
         _render(tid,folder,out)
         _cancel_check(tid)
-        _push(tid,"stage","Quality check and delivery","Checking the exported MP4 and preparing the download.","quality_check",97)
+        review={"approved":False,"issues":[],"revision_instructions":""}
+        for qc_round in range(2):
+            _push(tid,"stage","Reviewing the cut","Motionit is inspecting sampled frames from the actual render against the approved storyboard.","quality_check",88+qc_round*4)
+            review=_review_render(owner,tid,out,plan)
+            _push(tid,"submessage","Creative review",("The cut passed the visual review." if review["approved"] else ("The review found issues: "+"; ".join(review["issues"][:3]))),"quality_check",90+qc_round*3)
+            if review["approved"] or qc_round==1 or not review["revision_instructions"]:
+                break
+            _cancel_check(tid)
+            _push(tid,"stage","Refining the cut","The review found specific problems. Motionit is revising the composition before final delivery.","html_gsap",92)
+            revision_task=dict(t)
+            revision_task["prompt"]=t["prompt"]+"\\n\\nIndependent render review findings to correct: "+review["revision_instructions"]+"\\nPreserve all approved requirements and fix only these issues."
+            revised=_author_html(owner,revision_task,plan,folder,refs,audio)
+            revised=_clean_html(revised,plan,audio)
+            revised=re.sub(r"""<script[^>]+src=["'][^"']*gsap[^"']*["'][^>]*></script>""",
+                           '<script src="./assets/gsap.min.js"></script>',revised,flags=re.I)
+            if not re.search(r"""<script[^>]+src=["']\\./assets/gsap\\.min\\.js["']""",revised,re.I):
+                revised=revised.replace("</head>",'<script src="./assets/gsap.min.js"></script></head>',1)
+            (folder/"index.html").write_text(revised,encoding="utf-8")
+            _render(tid,folder,out)
+            _cancel_check(tid)
+        _push(tid,"stage","Preparing editable project","Packaging the HTML composition, GSAP source, media assets and MP4 into an editable project archive.","quality_check",97)
+        _package_project(folder,plan,tid,review)
         probe=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration,size","-of","json",str(out)],capture_output=True,text=True,timeout=25,check=True)
         meta=json.loads(probe.stdout).get("format",{})
         if int(meta.get("size") or 0)<1024: raise RuntimeError("The MP4 output is too small.")
         _update(tid,status="completed",stage="completed",stage_title="Motionit production completed",progress=100,output_path=str(out),output_name="motionit.mp4",completed_at=time.time(),error=None)
-        _push(tid,"complete","Your video is ready",f"MP4 · {float(meta.get('duration') or 0):.1f}s · {int(meta.get('size') or 0)/1048576:.1f} MB","completed",100)
+        qc_note="Visual review passed." if review["approved"] else "Delivered with review notes: "+("; ".join(review["issues"][:3]) or "The visual reviewer could not confirm every quality criterion.")
+        _push(tid,"complete","Your video is ready",f"MP4 · {float(meta.get('duration') or 0):.1f}s · {int(meta.get('size') or 0)/1048576:.1f} MB · Editable HTML/GSAP project included. {qc_note}","completed",100)
     except InterruptedError:
         out.unlink(missing_ok=True); _update(tid,status="cancelled",stage="cancelled",stage_title="Production cancelled",cancel_requested=0,completed_at=time.time())
         _push(tid,"system","Production cancelled","The current production step has stopped. Start another request below.","cancelled",0)
@@ -832,6 +892,45 @@ def register_motionit(app,mcp):
             _event(c,tid,"status","Cancellation requested","The current production step is stopping safely.",t["stage"],t["progress"])
         c.commit(); c.close()
         return {"ok":True,"status":"cancelling" if t["status"]=="running" else "cancelled"}
+
+    @app.post("/api/motionit/tasks/{tid}/edit")
+    async def edit_completed_task(tid:str,req:Request,resp:Response):
+        owner=_owner(req,resp); source=_owned(tid,owner)
+        if source["status"]!="completed": raise HTTPException(409,"Chat editing is available after the first cut is ready.")
+        message=str((await req.json()).get("message") or "").strip()
+        if not message or len(message)>4000: raise HTTPException(400,"Describe the change in up to 4,000 characters.")
+        new_id=uuid.uuid4().hex; folder=ROOT/new_id; att=folder/"attachments"; att.mkdir(parents=True,exist_ok=True)
+        c=db()
+        try:
+            copied=[]
+            rows=c.execute("SELECT * FROM motionit_attachments WHERE task_id=? ORDER BY created_at",(tid,)).fetchall()
+            for row in rows:
+                src=Path(row["file_path"])
+                if not src.is_file(): continue
+                dst=att/(uuid.uuid4().hex+src.suffix.lower()); shutil.copy2(src,dst)
+                copied.append((uuid.uuid4().hex,new_id,row["filename"],row["mime_type"],row["size_bytes"],str(dst),time.time()))
+            now=time.time()
+            c.execute("""INSERT INTO motionit_tasks
+              (id,owner_id,prompt,status,plan_json,attachment_summary,enabled_skills_json,feedback_json,
+               stage,stage_title,progress,created_at,updated_at,parent_task_id)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+              (new_id,owner,source["prompt"],"queued_plan",source.get("plan_json"),source.get("attachment_summary"),
+               source.get("enabled_skills_json") or "[]",json.dumps([message]),"queued","Preparing your edit",0,now,now,tid))
+            for row in copied:
+                c.execute("INSERT INTO motionit_attachments(id,task_id,filename,mime_type,size_bytes,file_path,created_at) VALUES(?,?,?,?,?,?,?)",row)
+            _event(c,new_id,"revision","Editing the previous cut",message,"queued",0)
+            c.commit()
+        except Exception:
+            c.rollback(); c.close(); shutil.rmtree(folder,ignore_errors=True); raise
+        c.close()
+        return {"ok":True,"task_id":new_id,"parent_task_id":tid,"status":"queued_plan"}
+
+    @app.get("/api/motionit/tasks/{tid}/project")
+    async def download_project(tid:str,req:Request,resp:Response):
+        owner=_owner(req,resp); t=_owned(tid,owner)
+        path=ROOT/tid/"motionit-editable-project.zip"
+        if t["status"]!="completed" or not path.is_file(): raise HTTPException(404,"The editable project is not ready.")
+        return FileResponse(path,media_type="application/zip",filename="motionit-editable-project.zip")
 
     @app.get("/api/motionit/tasks/{tid}/download")
     async def download(tid:str,req:Request,resp:Response):
