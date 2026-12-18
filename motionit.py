@@ -158,11 +158,35 @@ def _ensure_model_server():
     raise RuntimeError("The local GGUF model did not become ready within five minutes. Check Modal CPU/memory capacity and model download logs.")
 
 
-def _llm(owner, messages, json_mode=False, max_tokens=4500, tools=None):
+def _llm(owner, messages, json_mode=False, max_tokens=4500, tools=None, stream=False, on_chunk=None):
     _ensure_model_server()
     payload={"model":MODEL,"messages":messages,"max_tokens":max_tokens,"temperature":0.7,"top_p":0.8}
     if json_mode: payload["response_format"]={"type":"json_object"}
     if tools: payload.update({"tools":tools,"tool_choice":"auto"})
+    if stream:
+        payload["stream"]=True
+        chunks=[]
+        with requests.post(MODEL_URL,headers={"Content-Type":"application/json"},json=payload,timeout=(20,900),stream=True) as r:
+            if r.status_code>=400:
+                try: detail=r.json().get("error",{}).get("message","")
+                except Exception: detail=""
+                raise RuntimeError(f"Local GGUF inference failed ({r.status_code}). {detail[:400]}")
+            for line in r.iter_lines(decode_unicode=True):
+                if not line or not line.startswith("data:"): continue
+                packet=line[5:].strip()
+                if packet=="[DONE]": break
+                try: item=json.loads(packet)
+                except Exception: continue
+                choices=item.get("choices") or []
+                if not choices: continue
+                delta=choices[0].get("delta",{}).get("content","")
+                if isinstance(delta,list):
+                    delta="".join(str(part.get("text") or "") for part in delta if isinstance(part,dict))
+                if delta:
+                    chunks.append(str(delta))
+                    if on_chunk: on_chunk(str(delta))
+        if not chunks: raise RuntimeError("The local model returned an empty streamed answer.")
+        return {"content":"".join(chunks)}
     r=requests.post(MODEL_URL,headers={"Content-Type":"application/json"},json=payload,timeout=(20,900))
     if r.status_code>=400:
         try: detail=r.json().get("error",{}).get("message","")
@@ -234,6 +258,17 @@ def _cancel_check(tid):
     c=db(); r=c.execute("SELECT status,cancel_requested FROM motionit_tasks WHERE id=?",(tid,)).fetchone(); c.close()
     if not r or r["status"]=="cancelled" or r["cancel_requested"]: raise InterruptedError("Motionit task cancelled.")
 
+def _stream_update(tid,message):
+    message=str(message or "").strip()[:900]
+    if not message: return
+    c=db()
+    row=c.execute("SELECT id FROM motionit_events WHERE task_id=? AND kind='stream' ORDER BY id DESC LIMIT 1",(tid,)).fetchone()
+    if row:
+        c.execute("UPDATE motionit_events SET message=?,created_at=? WHERE id=?",(message,time.time(),row["id"]))
+    else:
+        _event(c,tid,"stream","Live creative brief",message,"planning",60)
+    c.commit(); c.close()
+
 
 def _file_previews(path,mime):
     frames=[]
@@ -296,11 +331,26 @@ def _skills_for_plan(owner,ids):
     return labels
 
 
-def _plan(owner,prompt,summary,previous,feedback,skills):
+def _plan(owner,prompt,summary,previous,feedback,skills,on_update=None):
     system="""You are Motionit, a senior motion-design director and producer. Return ONLY JSON with keys title, concept, creative_direction, planning_summary, aspect_ratio, duration_seconds, soundtrack_direction, voiceover_script, scenes, stages, assets. Scenes: 3-10 objects with title,duration_seconds,visual,text,motion,transition,narration. Stages: 4-8 objects with title,tasks array (3-6 concise tasks). Assets: optional array up to 4 image prompt objects. Plan a real HTML+GSAP animated video with strong visual hierarchy and pacing. Respect the user brief and reference analysis. Use 16:9 landscape, 9:16 vertical, 1:1 square. Duration 5-90 seconds (default 20). Generate a distinctive, concise, AI-authored project title based on the brief; never use generic titles such as "Motionit production". When previous_plan.title exists, retain that project title unless the user's requested changes explicitly ask to rename it. Planning_summary must be a short user-facing outcome summary, not hidden reasoning."""
     ctx={"brief":prompt,"reference_analysis":summary,"previous_plan":previous,"requested_changes":feedback,"enabled_mcp_skills":skills}
-    m=_llm(owner,[{"role":"system","content":system},{"role":"user","content":json.dumps(ctx,ensure_ascii=False)}],json_mode=True,max_tokens=4500)
+    stream_buffer={"value":"","last_sent":0}
+    def capture_user_facing_summary(chunk):
+        if not on_update: return
+        stream_buffer["value"]+=chunk
+        match=re.search(r'"planning_summary"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)',stream_buffer["value"],re.S)
+        if not match: return
+        raw=match.group(1)
+        safe=raw[:-1] if raw.endswith("\\\\") else raw
+        try: partial=json.loads('"'+safe+'"')
+        except Exception: partial=safe.replace("\\\\n","\\n").replace('\\\\"','"')
+        if len(partial)>=stream_buffer["last_sent"]+32:
+            stream_buffer["last_sent"]=len(partial)
+            on_update(partial)
+    m=_llm(owner,[{"role":"system","content":system},{"role":"user","content":json.dumps(ctx,ensure_ascii=False)}],
+           json_mode=True,max_tokens=4500,stream=bool(on_update),on_chunk=capture_user_facing_summary if on_update else None)
     p=_json(m.get("content"))
+    if on_update and p.get("planning_summary"): on_update(str(p["planning_summary"]))
     p["title"]=str(p.get("title") or "Motionit production")[:140]
     p["concept"]=str(p.get("concept") or prompt)[:1500]
     p["creative_direction"]=str(p.get("creative_direction") or "")[:2500]
@@ -347,7 +397,9 @@ def _plan_worker(tid):
         prev=json.loads(row["plan_json"]) if row["plan_json"] else None
         feedback=json.loads(row["feedback_json"] or "[]")
         skillids=json.loads(row["enabled_skills_json"] or "[]")
-        p=_plan(t["owner_id"],t["prompt"],summary,prev,feedback,_skills_for_plan(t["owner_id"],skillids))
+        _stream_update(tid,"Motionit is turning the brief into a clear creative direction.")
+        p=_plan(t["owner_id"],t["prompt"],summary,prev,feedback,_skills_for_plan(t["owner_id"],skillids),
+                on_update=lambda update: _stream_update(tid,update))
         _cancel_check(tid)
         c=db()
         parent=c.execute("SELECT parent_task_id FROM motionit_tasks WHERE id=?",(tid,)).fetchone()
