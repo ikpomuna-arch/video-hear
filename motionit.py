@@ -604,9 +604,9 @@ def _production_worker(tid):
         _cancel_check(tid)
         code=_clean_html(code,plan,audio)
         # Use the bundled local GSAP copy if the model attempted to add a CDN script.
-        code=re.sub(r'<script[^>]+src=["\\'][^"\\']*gsap[^"\\']*["\\'][^>]*></script>',
+        code=re.sub(r"""<script[^>]+src=["'][^"']*gsap[^"']*["'][^>]*></script>""",
                     '<script src="./assets/gsap.min.js"></script>',code,flags=re.I)
-        if not re.search(r'<script[^>]+src=["\\']\\./assets/gsap\\.min\\.js["\\']',code,re.I):
+        if not re.search(r"""<script[^>]+src=["']\\./assets/gsap\\.min\\.js["']""",code,re.I):
             code=code.replace("</head>",'<script src="./assets/gsap.min.js"></script></head>',1)
         (folder/"index.html").write_text(code,encoding="utf-8")
         (folder/"hyperframes.json").write_text(json.dumps({"$schema":"https://hyperframes.heygen.com/schema/hyperframes.json","paths":{"assets":"assets","blocks":"compositions","components":"compositions/components"}},indent=2))
