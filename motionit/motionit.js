@@ -387,7 +387,7 @@ function renderProduction(task) {
   return html.join("");
 }
 const statusText = {
-  queued_plan:"Queued for planning",checking_attachments:"Checking attachments",thinking:"Thinking",planning:"Thoughts",
+  queued_plan:"Preparing request",checking_attachments:"Checking references",thinking:"Thinking",planning:"Planning",
   revision:"Updating the plan",awaiting_approval:"Plan ready",queued:"Approved · queued",running:"Producing",
   completed:"Completed",cancelled:"Cancelled",failed:"Failed"
 };
@@ -480,7 +480,6 @@ async function submitTask() {
     setText("motionit-error", "Motionit is already processing this request. Stop it before starting another.");
     return;
   }
-  const button = $("motionit-send");
   submittingTask = true;
   setSendButtonState(null);
   setText("motionit-error", "");
