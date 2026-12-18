@@ -15,7 +15,7 @@ DB = Path(os.getenv("DATABASE_PATH", str(DATA / "video_hear.db")))
 ROOT = Path(os.getenv("MOTIONIT_DIR", str(DATA / "motionit")))
 ROOT.mkdir(parents=True, exist_ok=True)
 SECRET = os.getenv("SECRET_KEY", "")
-MODEL = os.getenv("MOTIONIT_MODEL", "Qwen/Qwen3.8-27B")
+MODEL = os.getenv("MOTIONIT_MODEL", "Qwen/Qwen4-35B-A3B")
 MODEL_URL = os.getenv("MOTIONIT_MODEL_URL", "https://api.deepinfra.com/v1/openai/chat/completions")
 MAX_FILES, MAX_FILE, MAX_TOTAL = 20, 100 * 1024 * 1024, 500 * 1024 * 1024
 IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"}
@@ -122,8 +122,8 @@ def _key(owner):
 def _llm(owner, messages, json_mode=False, max_tokens=4500, tools=None):
     key=_key(owner)
     if not key:
-        raise RuntimeError("Add a DeepInfra API key in Motionit settings. Qwen3.8-27B is open-weight, but hosted inference is usage-billed.")
-    payload={"model":MODEL,"messages":messages,"max_tokens":max_tokens,"temperature":0.7,"reasoning_effort":"high"}
+        raise RuntimeError("Add a DeepInfra API key in Motionit settings. Qwen4-35B-A3B is open-weight, but hosted inference is usage-billed.")
+    payload={"model":MODEL,"messages":messages,"max_tokens":max_tokens,"temperature":1.0,"top_p":0.95,"reasoning_effort":"xhigh","chat_template_kwargs":{"preserve_thinking":True,"reasoning_effort":"xhigh"}}
     if json_mode: payload["response_format"]={"type":"json_object"}
     if tools: payload.update({"tools":tools,"tool_choice":"auto"})
     r=requests.post(MODEL_URL,headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"},json=payload,timeout=(20,240))
