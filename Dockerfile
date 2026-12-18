@@ -88,9 +88,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 RUN mkdir -p /app/models
-COPY --from=watermark-model-build /models/watermark_detector.onnx /app/models/watermark_detector.onnx
-COPY --from=watermark-model-build /models/migan_pipeline_v2.onnx /app/models/migan_pipeline_v2.onnx
-COPY --from=watermark-model-build /models/WATERMARK-MODEL-NOTICES.txt /app/models/WATERMARK-MODEL-NOTICES.txt
 
 RUN pip install --no-cache-dir \
     "fastapi>=0.115,<1" \
@@ -2755,9 +2752,10 @@ RUN cat > /app/static/index.html <<'INDEX_HTML_EOF'
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Video Hear — Hear Everything</title>
-<meta name="description" content="Transcribe video and audio with persistent jobs, API and MCP access.">
+<title>Motionit — AI Video Production</title>
+<meta name="description" content="Motionit creates motion videos from HTML and GSAP with an agentic planning and approval workflow.">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.2/src/regular/style.css">
+<link rel="stylesheet" href="/assets/motionit/motionit.css">
 <style>
 @font-face{font-family:"Video Hear Inter";src:url("/assets/fonts/inter-regular.otf") format("opentype");font-style:normal;font-weight:400;font-display:swap}
 @font-face{font-family:"Video Hear Inter";src:url("/assets/fonts/inter-medium.otf") format("opentype");font-style:normal;font-weight:500;font-display:swap}
@@ -2806,12 +2804,12 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
 <body>
 <div id="ambientBackdrop" aria-hidden="true"><div class="ambient-shot"></div><div class="ambient-shot"></div><div class="ambient-shot"></div></div>
 <header class="wrap top">
-  <div class="brand"><span class="brandmark">VH</span><span>VIDEO HEAR</span></div>
+  <div class="brand"><span class="brandmark">Ⅱ</span><span>MOTIONIT</span></div>
   <div class="actions" id="topActions"><button class="btn" onclick="showAuth('login')">Log in</button><button class="btn primary" onclick="showAuth('signup')">Create account</button></div>
 </header>
 
 <main class="wrap">
-<section id="landing">
+<section id="landing" class="hidden">
   <div class="hero">
     <div class="eyebrow">Audio intelligence infrastructure</div>
     <h1>Hear everything.<br><span style="color:#999">Keep every task moving.</span></h1>
@@ -2832,7 +2830,27 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
   </div>
 </section>
 
-<section id="dashboard" class="hidden">
+<section id="dashboard">
+<aside id="appSidebar" aria-label="Workspace navigation">
+<div class="mi-brand"><span class="mi-brandmark" aria-hidden="true"></span><span>Motionit</span></div>
+<nav class="mi-nav">
+<div class="mi-nav-label">Workspace</div>
+<button type="button" data-mi-tab="motionit" class="active"><i class="ph ph-sparkle"></i><span class="mi-nav-text">Home</span></button>
+<button type="button" data-mi-tab="transcribe"><i class="ph ph-waveform"></i><span class="mi-nav-text">Transcribe</span></button>
+<button type="button" data-mi-tab="images"><i class="ph ph-images"></i><span class="mi-nav-text">Image downloader</span></button>
+<button type="button" data-mi-tab="jobs"><i class="ph ph-clock-counter-clockwise"></i><span class="mi-nav-text">My jobs</span></button>
+<div class="mi-nav-label">Manage</div>
+<button type="button" data-mi-tab="account"><i class="ph ph-user-circle"></i><span class="mi-nav-text">Account</span></button>
+<button type="button" data-mi-tab="developer"><i class="ph ph-code"></i><span class="mi-nav-text">Developer</span></button>
+<button type="button" data-mi-tab="billing"><i class="ph ph-credit-card"></i><span class="mi-nav-text">Plans &amp; billing</span></button>
+</nav><div class="mi-sidebar-bottom"><div class="mi-model-pill"><span>HTML · GSAP · MP4</span></div><div class="mi-side-account">Motionit production studio</div></div></aside>
+<section id="tab-motionit"><div class="mi-home"><div class="mi-intro"><div class="mi-overline">AI motion production studio</div><h1>What should we make?</h1><p>Describe the video, add visual references and let Motionit plan the production. Nothing renders until you approve the plan.</p></div>
+<div id="motionit-config-banner" class="mi-config-banner" hidden><div><strong>Connect your creative model</strong><span>Qwen3.8-27B is open-weight; DeepInfra cloud inference is usage-billed.</span></div><button class="mi-icon-btn" type="button" onclick="motionitOpenSettings()" aria-label="Configure model"><i class="ph ph-sliders-horizontal"></i></button></div>
+<div class="mi-composer-wrap"><div class="mi-composer"><div id="motionit-attachment-chips" class="mi-attachment-chips" aria-live="polite"></div><textarea id="motionit-input" class="mi-prompt" maxlength="12000" placeholder="Describe your video. Tell Motionit the story, style, pacing, aspect ratio, duration, text and audio you have in mind…" aria-label="Describe your motion video"></textarea><div class="mi-composer-footer"><div class="mi-composer-tools"><input id="motionit-file-picker" type="file" accept="image/*,video/*" multiple hidden><button class="mi-icon-btn" type="button" onclick="document.getElementById('motionit-file-picker').click()" title="Attach images or videos" aria-label="Attach images or videos"><i class="ph ph-paperclip"></i></button><button id="motionit-tray-toggle" class="mi-icon-btn" type="button" title="MCP skills and tools" aria-label="MCP skills and tools"><i class="ph ph-plugs-connected"></i></button><span id="motionit-count" class="small">0 / 20</span></div><button id="motionit-send" class="mi-send-btn" type="button"><i class="ph ph-arrow-up"></i><span>Send</span></button></div></div>
+<div id="motionit-mention-menu" class="mi-mention-menu" hidden></div><div id="motionit-tray" class="mi-tray" hidden><div class="mi-tray-head"><h3>Production skills</h3><span class="small">Toggle to activate · type @ to mention</span></div><div id="motionit-skills-list" class="mi-skills-list"><div class="mi-empty">Loading skills…</div></div><div style="height:1px;background:var(--mi-border);margin:14px 0"></div><div class="mi-tray-head"><h3>Connect a custom MCP skill</h3><span class="small">HTTPS Streamable HTTP</span></div><label class="small" for="motionit-skill-name">Skill name</label><input id="motionit-skill-name" class="field" placeholder="e.g. Brand asset library"><label class="small" for="motionit-skill-endpoint" style="display:block;margin-top:9px">MCP server endpoint</label><input id="motionit-skill-endpoint" class="field" type="url" placeholder="https://your-server.example/mcp"><label class="small" for="motionit-skill-token" style="display:block;margin-top:9px">Bearer token (optional)</label><input id="motionit-skill-token" class="field" type="password" autocomplete="off" placeholder="MCP authentication token"><div class="row" style="justify-content:space-between;margin-top:10px"><span id="motionit-skill-message" class="small"></span><button id="motionit-add-skill" class="mi-cancel" type="button">Connect MCP</button></div></div></div>
+<p class="mi-composer-hint">Images and videos only · up to 20 attachments · Enter to send · Shift + Enter for a new line</p><div id="motionit-error" role="status" aria-live="polite"></div>
+<div id="motionit-settings" class="mi-settings" hidden><div class="mi-tray-head"><h3>Model connection</h3><button id="motionit-settings-close" class="mi-icon-btn" type="button" aria-label="Close settings"><i class="ph ph-x"></i></button></div><p class="small">Motionit uses Qwen3.8-27B open weights through DeepInfra's OpenAI-compatible API. Model inference is billed by the provider. Your API key is encrypted per workspace.</p><label for="motionit-model-key">DeepInfra API key</label><input id="motionit-model-key" type="password" autocomplete="off" placeholder="Paste your DeepInfra API key"><div class="mi-settings-actions"><span id="motionit-settings-message" class="small"></span><button id="motionit-save-key" class="mi-approve" type="button">Save model key</button></div></div>
+<div id="motionit-status-zone" class="mi-status-zone" aria-live="polite"></div><div id="motionit-result" class="mi-result" hidden></div><div class="row" style="max-width:790px;margin:13px auto 0;justify-content:flex-end"><button id="motionit-new-task" class="mi-cancel" type="button"><i class="ph ph-plus"></i> New request</button></div></div></section>
   <div class="hero" style="padding:42px 0 22px;text-align:left">
     <div class="eyebrow">Workspace</div><h1 style="font-size:clamp(30px,5vw,46px);margin:8px 0">Your Video Hear</h1>
     <div class="row mobilecol"><div class="grow muted" id="userLine"></div><button class="btn" onclick="logout()">Log out</button></div>
@@ -2843,7 +2861,6 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
   </div>
   <nav class="tabs">
     <button class="tab active" data-tab="transcribe" onclick="switchTab('transcribe')">Transcribe</button>
-    <button class="tab" data-tab="watermark" onclick="switchTab('watermark')">Watermark remover</button>
     <button class="tab" data-tab="images" onclick="switchTab('images')">Image downloader</button>
     <button class="tab" data-tab="jobs" onclick="switchTab('jobs')">My jobs</button>
     <button class="tab" data-tab="account" onclick="switchTab('account')">Account</button>
@@ -2851,7 +2868,7 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
     <button class="tab" data-tab="billing" onclick="switchTab('billing')">Plans & billing</button>
   </nav>
 
-  <section id="tab-transcribe" class="glass panel">
+  <section id="tab-transcribe" class="glass panel hidden">
     <h2>New transcription</h2><p class="muted">Use public links from Vimeo, Dailymotion, TikTok, Instagram, Facebook, X, Reddit, Twitch, Rumble, PeerTube, SoundCloud, Bandcamp, Mixcloud, TED or Internet Archive. YouTube is not supported. Direct MP4, MOV, WebM, MP3, WAV and M4A media URLs are also accepted. Private, login-only or DRM-protected media may not work.</p>
     <label class="small">Supported video or audio URL</label><div class="row mobilecol" style="margin-top:7px"><input id="videoUrl" class="field grow" placeholder="Paste a public media URL (not YouTube)"><button class="btn primary" onclick="submitUrl()">Start job</button></div>
     <div style="height:1px;background:var(--line);margin:22px 0"></div>
@@ -2859,39 +2876,6 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
     <p class="small">Private, login-only and DRM-protected sources may not be accessible. Upload media you have permission to process.</p>
     <p id="submitMessage" class="small" style="margin-top:12px"></p>
   </section>
-
-  <section id="tab-watermark" class="glass panel hidden">
-    <div class="row mobilecol" style="align-items:flex-start">
-      <div class="grow">
-        <div class="eyebrow">Video editing</div>
-        <h2>Watermark remover</h2>
-        <p class="muted">Upload your video. Video Hear uses a compact AI detector to locate watermark overlays and a local AI inpainting model to reconstruct those pixels automatically.</p>
-      </div>
-      <div class="stat" style="min-width:170px">
-        <span class="small">Your allowance</span>
-        <strong id="watermarkUsageCount">—</strong>
-        <div class="small" id="watermarkUsageHint">Checking your plan…</div>
-      </div>
-    </div>
-    <label class="small" for="watermarkFile">Choose a video you own or are authorised to edit</label>
-    <input id="watermarkFile" type="file" class="field" style="margin:7px 0 12px" accept="video/mp4,video/quicktime,video/x-matroska,video/webm,video/x-msvideo,.mp4,.m4v,.mov,.mkv,.webm,.avi,.mpeg,.mpg,.3gp" onchange="loadWatermarkPreview()">
-    <div id="watermarkPreviewPanel" class="hidden">
-      <video id="watermarkPreview" controls muted playsinline preload="metadata" style="display:block;width:100%;max-width:760px;max-height:420px;aspect-ratio:16/9;object-fit:contain;background:#080d0a;border-radius:14px;margin:12px auto"></video>
-      <p class="small muted">Automatic local AI detection is enabled. No drawing, selecting or manual marking is required. Both models run on Video Hear's CPU servers; your video is not sent to a paid AI inference API.</p>
-    </div>
-    <label class="row" style="align-items:flex-start;gap:10px;margin:16px 0">
-      <input id="watermarkRights" type="checkbox" style="width:auto;margin-top:3px" onchange="updateWatermarkSubmitState()">
-      <span class="small">I own this video or have permission from the rights holder to remove its watermark(s).</span>
-    </label>
-    <button id="watermarkSubmit" class="btn primary" type="button" onclick="submitWatermarkRemoval()" disabled>Remove watermarks</button>
-    <p id="watermarkMessage" class="small" role="status" aria-live="polite" style="margin-top:12px"></p>
-    <div style="height:1px;background:var(--line);margin:20px 0"></div>
-    <h3>Recent watermark removals</h3>
-    <div id="watermarkJobsList"><p class="small muted">Your processed videos will appear here.</p></div>
-    <p class="small muted" style="margin-top:14px">Free: one successful removal per UTC day. Pro: 100 per month. Scale: 500 per month. Completed files are kept for 7 days. Detection can miss unusual overlays, and visual artifacts may remain; output is re-encoded as MP4.</p>
-    <p class="small muted">Model credits: <a href="https://huggingface.co/mnemic/watermarks_yolov8" target="_blank" rel="noopener">mnemic's YOLOv8 watermark detector</a> (CC BY 4.0, converted to ONNX) and <a href="https://huggingface.co/andraniksargsyan/migan" target="_blank" rel="noopener">MI-GAN by Picsart AI Research</a> (MIT). The models are bundled locally; no paid AI inference API is required.</p>
-  </section>
-
 
   <section id="tab-images" class="glass panel hidden">
     <div class="eyebrow">Image retrieval</div><h2>Image downloader</h2>
@@ -2906,6 +2890,7 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
   </section>
 
   <section id="tab-jobs" class="glass panel hidden">
+    <h2>Motionit productions</h2><div id="motionit-history-list"><p class="small muted">Your production history will appear here.</p></div><div style="height:1px;background:var(--line);margin:20px 0"></div>
     <div class="row mobilecol"><div class="grow"><h2>My jobs</h2><p class="muted">Jobs remain here when you sign out, close the app or reconnect from another device.</p></div><div class="row"><button class="btn" onclick="loadJobs()">Refresh</button><button class="btn danger" onclick="deleteHistory()">Delete history</button></div></div>
     <p id="jobsMessage" class="small" role="status" aria-live="polite"></p>
     <div id="jobsList"><p class="muted">Loading jobs…</p></div>
@@ -2938,9 +2923,9 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
     <div class="row mobilecol" style="margin:14px 0"><label class="small" for="provider">Payment provider</label><select id="provider" class="field" style="max-width:260px"><option value="paystack">Paystack · NGN</option><option value="stripe">Stripe · USD</option></select></div>
     <p id="billingProviderHint" class="small" role="status" aria-live="polite">Checking connected payment providers…</p>
     <div class="grid">
-      <article class="plan"><div class="eyebrow">Starter</div><h2>Free</h2><div class="price">$0</div><p class="small">5 jobs / month · 10 min maximum per job · 1 API key · 1 watermark removal / day</p><p class="small">No payment required.</p></article>
-      <article class="plan"><div class="eyebrow">Most popular</div><h2>Pro</h2><div class="price" id="proPrice">Detecting price…</div><p class="small" id="proPlanLimits">100 jobs / month · 60 min max per job · 10 API keys · 3 queued or running job slots · 100 watermark removals / month</p><button id="proCheckoutButton" data-checkout-plan="pro" class="btn primary" style="width:100%" onclick="checkout('pro')" disabled>Choose Pro</button></article>
-      <article class="plan"><div class="eyebrow">For teams</div><h2>Scale</h2><div class="price" id="scalePrice">Detecting price…</div><p class="small" id="scalePlanLimits">500 jobs / month · 180 min max per job · 25 API keys · 10 queued or running job slots · 500 watermark removals / month</p><button id="scaleCheckoutButton" data-checkout-plan="scale" class="btn primary" style="width:100%" onclick="checkout('scale')" disabled>Choose Scale</button></article>
+      <article class="plan"><div class="eyebrow">Starter</div><h2>Free</h2><div class="price">$0</div><p class="small">5 jobs / month · 10 min maximum per job · 1 API key</p><p class="small">No payment required.</p></article>
+      <article class="plan"><div class="eyebrow">Most popular</div><h2>Pro</h2><div class="price" id="proPrice">Detecting price…</div><p class="small" id="proPlanLimits">100 jobs / month · 60 min max per job · 10 API keys · 3 queued or running job slots</p><button id="proCheckoutButton" data-checkout-plan="pro" class="btn primary" style="width:100%" onclick="checkout('pro')" disabled>Choose Pro</button></article>
+      <article class="plan"><div class="eyebrow">For teams</div><h2>Scale</h2><div class="price" id="scalePrice">Detecting price…</div><p class="small" id="scalePlanLimits">500 jobs / month · 180 min max per job · 25 API keys · 10 queued or running job slots</p><button id="scaleCheckoutButton" data-checkout-plan="scale" class="btn primary" style="width:100%" onclick="checkout('scale')" disabled>Choose Scale</button></article>
       <p class="small muted" style="grid-column:1/-1">Your billing currency is selected automatically from your approximate connection country. Nigeria is billed in NGN; other supported countries are billed in USD. VPNs or network routing can affect country detection.</p>
     </div>
     <p id="billingMessage" class="small" style="margin-top:14px"></p>
