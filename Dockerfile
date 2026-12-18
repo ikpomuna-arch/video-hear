@@ -10,34 +10,17 @@ ENV PYTHONUNBUFFERED=1 \
     TMP_DIR=/data/tmp \
     JOB_MAX_ATTEMPTS=3 \
     ALLOW_DEMO_BILLING=false \
-    MOTIONIT_MODEL=Qwen/Qwen3-VL-4B-Instruct-GGUF:Q4_K_M \
-    MOTIONIT_MODEL_SERVER=/usr/local/bin/llama-server \
-    MOTIONIT_CONTEXT_SIZE=8192 \
-    HF_HOME=/data/huggingface \
-    LD_LIBRARY_PATH=/opt/llama.cpp/bin \
     KOKORO_MODEL_PATH=/app/models/kokoro-v1.0.int8.onnx \
     KOKORO_VOICES_PATH=/app/models/voices-v1.0.bin
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg ca-certificates curl gnupg fonts-inter libgomp1 espeak-ng libespeak-ng1 \
-    build-essential cmake git libcurl4-openssl-dev libssl-dev \
     libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxss1 \
     libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 \
     libpango-1.0-0 libcairo2 libatspi2.0-0 libgtk-3-0 libx11-xcb1 libxcb-dri3-0 \
     && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/*
-
-# Build llama.cpp locally; Motionit serves its GGUF model from this container.
-RUN git clone --depth 1 https://github.com/ggml-org/llama.cpp.git /tmp/llama.cpp \
-    && cmake -S /tmp/llama.cpp -B /tmp/llama.cpp/build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=OFF -DLLAMA_CURL=ON \
-    && cmake --build /tmp/llama.cpp/build --config Release -j 2 --target llama-server \
-    && mkdir -p /opt/llama.cpp/bin \
-    && cp -a /tmp/llama.cpp/build/bin/. /opt/llama.cpp/bin/ \
-    && ln -sf /opt/llama.cpp/bin/llama-server /usr/local/bin/llama-server \
-    && ldd /opt/llama.cpp/bin/llama-server | tee /tmp/llama-ldd.txt \
-    && ! grep -q "not found" /tmp/llama-ldd.txt \
-    && rm -rf /tmp/llama.cpp /tmp/llama-ldd.txt
 
 WORKDIR /app
 RUN mkdir -p /app/models /app/static/motionit /app/motionit
@@ -1771,10 +1754,10 @@ def health():
         "model": WHISPER_MODEL_NAME, "plans": list(PLANS.keys()),
         "queue": {"queued": int(queued), "active": int(active)},
         "motionit": {
-            "model": "Qwen/Qwen3-VL-4B-Instruct-GGUF:Q4_K_M",
-            "model_open_weights": True,
-            "provider": "Modal local GGUF runtime",
-            "inference": "Local llama.cpp inference inside Modal; no external model API key",
+            "model": os.getenv("AGNES_MODEL", "agnes-2.5-flash"),
+            "provider": "Agnes AI",
+            "configured": bool(os.getenv("AGNES_API_KEY", "").strip()),
+            "inference": "Hosted Agnes AI OpenAI-compatible chat completions",
             "renderer": "HyperFrames HTML/GSAP",
             "tts": "Kokoro-82M ONNX CPU",
             "music": "local code-driven synthesis",
@@ -2819,11 +2802,11 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
 <button type="button" data-mi-tab="billing"><i class="ph ph-credit-card"></i><span class="mi-nav-text">Plans &amp; billing</span></button>
 </nav><div class="mi-sidebar-bottom"><div class="mi-model-pill"><span>HTML · GSAP · MP4</span></div><div class="mi-side-account">Motionit AI assistant</div></div></aside>
 <section id="tab-motionit"><div class="mi-home"><div class="mi-intro"><div class="mi-overline">MOTIONIT AI</div><h1>How can I help?</h1><p>Ask Motionit anything. Get answers, explore ideas, or create and edit videos when you ask.</p></div>
-<div id="motionit-config-banner" class="mi-config-banner" hidden><div><strong>Local creative model</strong><span>Qwen3-VL GGUF runs on Video Hear's Modal server. No external inference key.</span></div><button class="mi-icon-btn" type="button" onclick="motionitOpenSettings()" aria-label="Model status"><i class="ph ph-cpu"></i></button></div>
+<div id="motionit-config-banner" class="mi-config-banner" hidden><div><strong>Agnes AI is not configured</strong><span>Add the Agnes API key to the Modal secret to activate Motionit.</span></div><button class="mi-icon-btn" type="button" onclick="motionitOpenSettings()" aria-label="Agnes AI status"><i class="ph ph-sparkle"></i></button></div>
 <div class="mi-composer-wrap"><div class="mi-composer"><div id="motionit-attachment-chips" class="mi-attachment-chips" aria-live="polite"></div><textarea id="motionit-input" class="mi-prompt" maxlength="12000" placeholder="Message Motionit… Ask a question or describe a video to create or edit." aria-label="Message Motionit"></textarea><div class="mi-composer-footer"><div class="mi-composer-tools"><input id="motionit-file-picker" type="file" accept="image/*,video/*,audio/*" multiple hidden><button class="mi-icon-btn" type="button" onclick="document.getElementById('motionit-file-picker').click()" title="Attach images or videos" aria-label="Attach images or videos"><i class="ph ph-paperclip"></i></button><button id="motionit-tray-toggle" class="mi-icon-btn" type="button" title="MCP skills and tools" aria-label="MCP skills and tools"><i class="ph ph-plugs-connected"></i></button><span id="motionit-count" class="small">0 / 20</span></div><button id="motionit-send" class="mi-send-btn" type="button"><i class="ph ph-arrow-up"></i><span>Send</span></button></div></div>
 <div id="motionit-mention-menu" class="mi-mention-menu" hidden></div><div id="motionit-tray" class="mi-tray" hidden><div class="mi-tray-head"><h3>Tools &amp; skills</h3><span class="small">Toggle to activate · type @ to mention</span></div><div id="motionit-skills-list" class="mi-skills-list"><div class="mi-empty">Loading skills…</div></div><div style="height:1px;background:var(--mi-border);margin:14px 0"></div><div class="mi-tray-head"><h3>Connect a custom MCP skill</h3><span class="small">HTTPS Streamable HTTP</span></div><label class="small" for="motionit-skill-name">Skill name</label><input id="motionit-skill-name" class="field" placeholder="e.g. Brand asset library"><label class="small" for="motionit-skill-endpoint" style="display:block;margin-top:9px">MCP server endpoint</label><input id="motionit-skill-endpoint" class="field" type="url" placeholder="https://your-server.example/mcp"><label class="small" for="motionit-skill-token" style="display:block;margin-top:9px">Bearer token (optional)</label><input id="motionit-skill-token" class="field" type="password" autocomplete="off" placeholder="MCP authentication token"><div class="row" style="justify-content:space-between;margin-top:10px"><span id="motionit-skill-message" class="small"></span><button id="motionit-add-skill" class="mi-cancel" type="button">Connect MCP</button></div></div></div>
 <p class="mi-composer-hint">Images, videos and audio · up to 20 attachments · Enter to send · Shift + Enter for a new line</p>
-<div id="motionit-settings" class="mi-settings" hidden><div class="mi-tray-head"><h3>Local model runtime</h3><button id="motionit-settings-close" class="mi-icon-btn" type="button" aria-label="Close settings"><i class="ph ph-x"></i></button></div><p class="small">Motionit runs Qwen3-VL-4B-Instruct in Q4_K_M GGUF format using llama.cpp inside Modal. Model files are cached on the persistent Video Hear volume. No DeepInfra account, API key or external inference provider is used.</p><div class="mi-settings-actions"><span id="motionit-settings-message" class="small">Local inference is enabled. The model loads when the first Motionit request is submitted.</span><button id="motionit-save-key" class="mi-approve" type="button">Check model status</button></div></div>
+<div id="motionit-settings" class="mi-settings" hidden><div class="mi-tray-head"><h3>Agnes AI runtime</h3><button id="motionit-settings-close" class="mi-icon-btn" type="button" aria-label="Close settings"><i class="ph ph-x"></i></button></div><p class="small">Motionit uses Agnes AI for chat, vision, reasoning and MCP tool calling. The API credential is read securely from the Modal secret named video-hear-secrets. Do not paste API keys into the browser or repository.</p><div class="mi-settings-actions"><span id="motionit-settings-message" class="small">Checking Agnes AI configuration…</span><button id="motionit-save-key" class="mi-approve" type="button">Check connection</button></div></div>
 <section id="motionit-chat" class="mi-chat" hidden aria-label="Motionit conversation"><header class="mi-chat-header"><div class="mi-chat-project"><span class="mi-chat-project-kicker">CONVERSATION</span><h2 id="motionit-project-title">Naming your project…</h2></div><div class="mi-chat-header-actions"><span id="motionit-chat-status" class="mi-chat-status">Ready</span><button id="motionit-new-task" class="mi-cancel" type="button"><i class="ph ph-plus"></i> New chat</button></div></header><div id="motionit-chat-scroll" class="mi-chat-scroll"><div id="motionit-messages" class="mi-messages" aria-live="polite"></div><div id="motionit-status-zone" class="mi-status-zone" aria-live="polite"></div><div id="motionit-result" class="mi-result" hidden></div><div id="motionit-error" role="status" aria-live="polite"></div></div></section></div></section>
   <div class="hero" style="padding:42px 0 22px;text-align:left">
     <div class="eyebrow">Workspace</div><h1 style="font-size:clamp(30px,5vw,46px);margin:8px 0">Your Video Hear</h1>
