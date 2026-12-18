@@ -45,8 +45,9 @@ function renderChat(task) {
     html += '<div class="mi-chat-live"><span class="mi-thinking-dot" aria-hidden="true"></span><span>' +
       esc(task.stage_title || statusText[task.status] || "Motionit is working") + '</span><i></i><i></i><i></i></div>';
   }
+  const wasNearBottom = root.scrollHeight - root.clientHeight - root.scrollTop < 110;
   root.innerHTML = html;
-  root.scrollTop = root.scrollHeight;
+  if (wasNearBottom) root.scrollTop = root.scrollHeight;
 }
 
 const callApi = async (path, options = {}) => {
@@ -304,9 +305,19 @@ function renderProduction(task) {
       (stage.tasks || []).map(esc).join(" · ") + '</p></div></div>');
   });
   html.push('</div><div class="mi-submessages"><h3>Production activity</h3>');
-  const events = (task.events || []).filter(e => e.kind === "submessage" || e.kind === "stage" || e.kind === "status").slice(-8);
-  if (!events.length) html.push("<p>Preparing the first production steps…</p>");
-  events.forEach(event => html.push('<p><b>' + esc(event.title) + ':</b> ' + esc(event.message) + '</p>'));
+  const events = task.events || [];
+  if (!events.length) html.push('<div class="mi-activity-empty">Preparing the first production steps…</div>');
+  events.forEach((event, index) => {
+    const kind = String(event.kind || "activity").toLowerCase();
+    const progressValue = Math.max(0, Math.min(100, Number(event.progress || 0)));
+    const stamp = event.created_at ? new Date(Number(event.created_at) * 1000).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}) : "";
+    html.push('<article class="mi-activity-item mi-activity-' + esc(kind) + '"><span class="mi-activity-marker">' +
+      (kind === "error" ? "!" : (kind === "complete" ? "✓" : String(index + 1).padStart(2,"0"))) +
+      '</span><div class="mi-activity-copy"><div class="mi-activity-meta"><span>' + esc(kind.replace(/_/g," ")) +
+      '</span><time>' + esc(stamp) + '</time></div><strong>' + esc(event.title || "Production update") +
+      '</strong><p>' + esc(event.message || "") + '</p><div class="mi-activity-progress"><i style="width:' +
+      progressValue + '%"></i></div></div><span class="mi-activity-percent">' + Math.round(progressValue) + '%</span></article>');
+  });
   html.push('</div></div>');
   if (task.status === "running" || task.status === "queued") {
     html.push('<div class="mi-plan-actions"><button class="mi-cancel" type="button" data-action="cancel" data-id="' +
