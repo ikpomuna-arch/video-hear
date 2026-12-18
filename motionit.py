@@ -1,7 +1,7 @@
 import asyncio, base64, concurrent.futures, hashlib, html, ipaddress, json, logging, mimetypes, os, re, shutil, socket, sqlite3, subprocess, tempfile, time, uuid
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from urllib.parse import quote, urlparse
+from urllib.parse import urlparse
 
 import jwt, numpy as np, requests, soundfile as sf
 from cryptography.fernet import Fernet, InvalidToken
@@ -315,7 +315,7 @@ def _kokoro():
 
 def _speak(path,text,voice="af_bella"):
     if not str(text).strip(): return None
-    samples,rate=_kokoro().create(str(text)[:8000],voice=voice,speed=1.0,lang="en-us")
+    samples,rate=_kokoro().create(str(text)[:8000],voice=voice,speed=1.0)
     sf.write(str(path),samples,rate)
     return path
 
@@ -344,15 +344,54 @@ def _music(path,mood,duration,seed):
     return path
 
 
-def _image(prompt,path,width=1024,height=1024):
-    url="https://image.pollinations.ai/prompt/"+quote(str(prompt)[:900],safe="")
-    r=requests.get(url,params={"width":max(512,min(1280,int(width))),"height":max(512,min(1280,int(height))),"nologo":"true"},
-                   headers={"User-Agent":"VideoHear-Motionit/1.0"},timeout=(15,180))
-    if r.status_code>=400 or not r.headers.get("Content-Type","").lower().startswith("image/"):
-        raise RuntimeError(f"Free image service returned HTTP {r.status_code} or a non-image response.")
-    if len(r.content)>25*1024*1024: raise RuntimeError("Generated image exceeded the size limit.")
-    Path(path).write_bytes(r.content)
-    return path
+def _image_mcp(prompt,path,width=1024,height=1024):
+    # Public no-auth community MCP. Best-effort only; availability and limits may change.
+    endpoint="https://stremit.io/mcp/imagine"
+    async def generate():
+        async with Client(endpoint) as client:
+            available=await client.list_tools()
+            tool=next((x for x in available if str(getattr(x,"name","")).lower() in ("generate_image","generateimage","imagine")),None)
+            if tool is None:
+                raise RuntimeError("The community image MCP did not expose a supported image-generation tool.")
+            schema=getattr(tool,"inputSchema",{}) or {}
+            props=(schema.get("properties",{}) if isinstance(schema,dict) else {})
+            args={}
+            prompt_key=next((k for k in ("prompt","text","description") if k in props), "prompt")
+            args[prompt_key]=str(prompt)[:3000]
+            ratio=("9:16" if int(height)>int(width)*1.15 else ("16:9" if int(width)>int(height)*1.15 else "1:1"))
+            for key,value in (("width",max(512,min(1280,int(width)))),("height",max(512,min(1280,int(height)))),("aspect_ratio",ratio),("aspectRatio",ratio)):
+                if key in props: args[key]=value
+            return await client.call_tool(getattr(tool,"name"),args)
+    result=asyncio.run(generate())
+    candidates=[]
+    for item in (getattr(result,"content",None) or []):
+        kind=str(getattr(item,"type","")).lower()
+        if kind=="image":
+            data=getattr(item,"data",None)
+            mime=getattr(item,"mimeType",None) or "image/png"
+            if data:
+                import base64
+                candidates.append((mime,base64.b64decode(data)))
+        elif kind=="text":
+            candidates.append(("text",str(getattr(item,"text","") or "").encode("utf-8")))
+    structured=getattr(result,"structuredContent",None)
+    if structured: candidates.append(("json",json.dumps(structured).encode("utf-8")))
+    for mime,data in candidates:
+        if mime.startswith("image/") and data:
+            if len(data)>25*1024*1024: raise RuntimeError("Generated image exceeded 25 MB.")
+            Path(path).write_bytes(data)
+            return path
+        if mime in ("text","json"):
+            text=data.decode("utf-8","replace")
+            match=re.search(r"https://[^\s\"'<>]+",text)
+            if match:
+                url=match.group(0).rstrip(".,)")
+                response=requests.get(url,timeout=(15,120),headers={"User-Agent":"VideoHear-Motionit/1.0"})
+                if response.status_code==200 and response.headers.get("Content-Type","").lower().startswith("image/"):
+                    if len(response.content)>25*1024*1024: raise RuntimeError("Generated image exceeded 25 MB.")
+                    Path(path).write_bytes(response.content)
+                    return path
+    raise RuntimeError("The community image MCP returned no downloadable image data or public image URL.")
 
 
 def _tool_specs(owner,ids):
@@ -374,7 +413,7 @@ def _call_tool(owner,taskdir,ids,name,args):
     if name=="motionit_generate_image":
         path=taskdir/"assets"/("mcp-image-"+uuid.uuid4().hex[:8]+".jpg")
         _image(args.get("prompt",""),path,args.get("width",1024),args.get("height",1024))
-        return {"ok":True,"asset":str(path.relative_to(taskdir))}
+        return {"ok":True,"asset":str(path.relative_to(taskdir)),"provider":"Stremit community Imagine MCP (no-auth, best-effort)"}
     if name=="motionit_speak":
         path=taskdir/"assets"/("mcp-voice-"+uuid.uuid4().hex[:8]+".wav")
         _speak(path,args.get("text",""),args.get("voice","af_bella"))
@@ -603,7 +642,7 @@ def register_motionit(app,mcp):
     async def list_skills(req:Request,resp:Response):
         owner=_owner(req,resp); c=db(); rows=c.execute("SELECT * FROM motionit_skills WHERE owner_id=? ORDER BY created_at",(owner,)).fetchall(); c.close()
         return {"builtins":[{"id":"kokoro-tts","name":"Kokoro free local TTS","description":"Kokoro-82M speech synthesis on the Video Hear server CPU.","enabled":True},
-                            {"id":"free-imagegen","name":"Free community image MCP","description":"Keyless Pollinations community image endpoint; provider availability and rate limits apply.","enabled":True}],
+                            {"id":"free-imagegen","name":"Free community image MCP","description":"Stremit Imagine public no-auth community MCP. Provider uptime and rate limits are not guaranteed.","enabled":True}],
                 "skills":[_skill_json(r) for r in rows]}
 
     @app.post("/api/motionit/skills")
@@ -740,7 +779,7 @@ def register_motionit(app,mcp):
         u=c.execute("SELECT user_id FROM api_keys WHERE key_hash=? AND revoked=0",(keyhash,)).fetchone(); c.close()
         if not u: return {"ok":False,"error":"Invalid Video Hear API key."}
         folder=ROOT/"mcp-tools"/u["user_id"]; folder.mkdir(parents=True,exist_ok=True); path=folder/(uuid.uuid4().hex+".jpg")
-        try: _image(prompt,path,width,height); return {"ok":True,"filename":path.name,"path":str(path)}
+        try: _image_mcp(prompt,path,width,height); return {"ok":True,"filename":path.name,"path":str(path),"provider":"Stremit community Imagine MCP"}
         except Exception as exc: return {"ok":False,"error":str(exc)[:400]}
 
     @mcp.tool()
