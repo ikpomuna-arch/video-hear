@@ -129,3 +129,11 @@ main.wrap{width:100%;max-width:none;margin:0;padding:0 0 30px}
 .mi-edit-dock textarea:focus{border-color:rgba(190,239,207,.5)}
 .mi-edit-dock .mi-approve{justify-self:end}
 @media(max-width:560px){.mi-timeline-lanes{grid-template-columns:42px minmax(0,1fr)}.mi-timeline-scene{flex-basis:88px}.mi-result-actions{align-items:flex-start;flex-direction:column}.mi-export-actions{width:100%}.mi-export-actions>*{flex:1;justify-content:center}.mi-edit-dock .mi-approve{width:100%;justify-content:center}}
+
+.mi-preview-wrap{position:relative;width:100%;overflow:hidden;border-radius:12px;background:#030504;line-height:0}
+.mi-preview-wrap video{border-radius:12px}
+.mi-preview-wrap canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;touch-action:none}
+.mi-preview-wrap canvas.active{pointer-events:auto;cursor:crosshair;background:rgba(0,0,0,.025)}
+.mi-annotate-row{display:flex;align-items:center;gap:10px;padding:9px 1px 2px}
+.mi-annotate-row button{height:32px;min-height:32px;padding:0 11px;border:1px solid rgba(255,255,255,.15);border-radius:8px;background:rgba(255,255,255,.035);color:#cbd8cf;font-size:10px}
+.mi-annotate-row button.active{border-color:rgba(184,243,201,.5);background:rgba(116,217,156,.12);color:#e2ffea}
