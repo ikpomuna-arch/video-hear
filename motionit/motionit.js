@@ -74,7 +74,7 @@ function renderMessageActions(message) {
   return '<div class="mi-message-actions"><button type="button" data-action="like" data-id="' + esc(message.task_id) +
     '" class="' + (message.liked ? 'is-active' : '') + '" aria-label="Like response" title="Like"><i class="ph ph-thumbs-up"></i></button>' +
     '<button type="button" class="mi-share-action" data-action="share" data-id="' + esc(message.task_id) +
-    '" data-share-text="' + esc(message.content || "") + '" aria-label="Share response" title="Share"><i class="ph ph-share-network"></i></button></div>';
+    '" aria-label="Share response" title="Share"><i class="ph ph-share-network"></i></button></div>';
 }
 function formatChatMessage(value) {
   let source = esc(value || "").replace(/\r\n?/g,"\n");
