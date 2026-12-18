@@ -188,3 +188,71 @@ main.wrap{width:100%;max-width:none;margin:0;padding:0 0 30px}
 .mi-annotate-row{display:flex;align-items:center;gap:10px;padding:9px 1px 2px}
 .mi-annotate-row button{height:32px;min-height:32px;padding:0 11px;border:1px solid rgba(255,255,255,.15);border-radius:8px;background:rgba(255,255,255,.035);color:#cbd8cf;font-size:10px}
 .mi-annotate-row button.active{border-color:rgba(184,243,201,.5);background:rgba(116,217,156,.12);color:#e2ffea}
+
+
+/* Full-screen, streaming project conversation. */
+.mi-chat[hidden]{display:none!important}
+.mi-chat{display:flex;flex-direction:column;flex:1;min-height:0;width:100%;max-width:1040px;margin:8px auto 0;border:1px solid var(--mi-border);border-radius:18px;background:rgba(12,16,13,.68);overflow:hidden}
+.mi-chat-header{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:13px 17px;border-bottom:1px solid var(--mi-border);background:rgba(255,255,255,.018);flex:none}
+.mi-chat-project{min-width:0}.mi-chat-project-kicker{display:block;color:#849188;font-size:9px;font-weight:750;letter-spacing:.16em}
+.mi-chat-project h2{margin:4px 0 0;color:#eff6f0;font-size:16px;font-weight:650;letter-spacing:-.025em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mi-chat-header-actions{display:flex;align-items:center;gap:10px;flex:none}
+.mi-chat-status{font-size:10px;color:#a4c6ad;border:1px solid rgba(157,220,174,.18);border-radius:99px;padding:6px 9px;white-space:nowrap}
+.mi-chat-header .mi-cancel{height:35px;min-height:35px;padding:0 11px;font-size:10px;white-space:nowrap}
+.mi-chat-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:20px clamp(12px,3vw,30px) 30px;scrollbar-width:thin;scrollbar-color:#3a473e transparent}
+.mi-messages{max-width:790px;margin:0 auto;display:grid;gap:13px}
+.mi-chat-message{display:flex;gap:11px;align-items:flex-start;max-width:100%;animation:mi-message-in .22s ease-out}
+@keyframes mi-message-in{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
+.mi-chat-avatar{width:30px;height:30px;flex:none;display:grid;place-items:center;border:1px solid rgba(184,231,197,.15);border-radius:10px;background:rgba(122,198,144,.09);color:#bdebc9;font-size:8px;font-weight:800;letter-spacing:.05em}
+.mi-chat-user .mi-chat-avatar{background:rgba(255,255,255,.055);border-color:var(--mi-border);color:#aeb9b1}
+.mi-chat-message-body{min-width:0;flex:1;padding:9px 12px 11px;border:1px solid var(--mi-border);border-radius:4px 13px 13px 13px;background:rgba(255,255,255,.025)}
+.mi-chat-user .mi-chat-message-body{background:rgba(111,190,135,.065);border-color:rgba(154,218,172,.13)}
+.mi-chat-author{margin-bottom:5px;color:#8e9b92;font-size:9px;font-weight:750;letter-spacing:.1em;text-transform:uppercase}
+.mi-chat-message-body strong{display:block;margin:0 0 3px;color:#e3eee6;font-size:11px;font-weight:700}
+.mi-chat-message-body p{margin:0;color:#b4c0b7;font-size:11px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}
+.mi-chat-attachments{display:block;margin-top:8px;color:#8ca394;font-size:9px;overflow-wrap:anywhere}
+.mi-chat-message.is-error .mi-chat-message-body{border-color:rgba(255,130,130,.2);background:rgba(255,80,80,.045)}
+.mi-chat-live{max-width:790px;margin:14px auto 18px;display:flex;align-items:center;gap:10px;padding:11px 13px;border:1px solid rgba(160,222,176,.13);border-radius:12px;background:rgba(112,190,135,.045);color:#c8ddce;font-size:10px}
+.mi-chat-live .mi-thinking-dot{width:23px;height:23px;flex:none}
+.mi-chat-live>i{width:4px;height:4px;border-radius:50%;background:#9be7b1;animation:mi-pulse 1s ease-in-out infinite alternate}
+.mi-chat-live>i:nth-last-child(2){animation-delay:.18s}.mi-chat-live>i:nth-last-child(1){animation-delay:.36s}
+.mi-chat-mode{height:calc(100dvh - 110px);min-height:460px;max-width:none;margin:0 auto;padding:0 0 8px;display:flex;flex-direction:column;gap:0;overflow:hidden}
+.mi-chat-mode .mi-intro,.mi-chat-mode #motionit-config-banner,.mi-chat-mode .mi-composer-hint,.mi-chat-mode #motionit-settings{display:none!important}
+.mi-chat-mode .mi-chat{order:1;display:flex;max-width:100%;margin:0;flex:1;min-height:0}
+.mi-chat-mode .mi-composer-wrap{order:2;flex:none;width:min(900px,calc(100% - 24px));max-width:900px;margin:10px auto 0}
+.mi-chat-mode .mi-composer{padding:9px 12px 8px;border-radius:17px;background:#101512}
+.mi-chat-mode .mi-prompt{min-height:48px;max-height:120px;font-size:13px}
+.mi-chat-mode .mi-attachment-chips{padding-bottom:7px}
+.mi-chat-mode .mi-icon-btn{width:34px;height:34px;min-height:34px}
+.mi-chat-mode .mi-send-btn{height:35px;min-height:35px}
+.mi-chat-mode .mi-tray{position:absolute;bottom:calc(100% + 8px);left:0;right:0;max-height:45dvh;overflow:auto;box-shadow:0 18px 50px rgba(0,0,0,.4)}
+.mi-chat-mode #motionit-error:empty{display:none}
+.mi-chat-mode .mi-status-zone{margin:16px auto 0}
+.mi-chat-mode .mi-result{max-width:790px;margin:16px auto 0}
+.mi-chat-mode .mi-plan-card,.mi-chat-mode .mi-run-card{box-shadow:none}
+@media(max-width:850px){
+  .mi-chat-mode{height:calc(100dvh - 85px);min-height:420px}
+  .mi-chat{border-radius:14px}
+}
+@media(max-width:560px){
+  .mi-chat-mode{height:calc(100dvh - 60px - env(safe-area-inset-bottom));min-height:390px;padding:0 0 5px}
+  .mi-chat-header{padding:10px 11px;gap:8px}
+  .mi-chat-project h2{font-size:13px;max-width:44vw}
+  .mi-chat-header-actions{gap:6px}
+  .mi-chat-status{font-size:9px;padding:5px 7px;max-width:96px;overflow:hidden;text-overflow:ellipsis}
+  .mi-chat-header .mi-cancel{font-size:0;width:34px;padding:0;display:grid;place-items:center}
+  .mi-chat-header .mi-cancel i{font-size:16px}
+  .mi-chat-scroll{padding:13px 10px 20px}
+  .mi-chat-message{gap:8px}
+  .mi-chat-avatar{width:26px;height:26px;border-radius:8px}
+  .mi-chat-message-body{padding:8px 10px}
+  .mi-chat-message-body p{font-size:10px}
+  .mi-chat-mode .mi-composer-wrap{width:calc(100% - 14px);margin:7px auto 0}
+  .mi-chat-mode .mi-prompt{min-height:44px;font-size:12px}
+  .mi-chat-mode .mi-composer-footer{gap:6px}
+  .mi-chat-mode .mi-composer-tools{gap:5px}
+  .mi-chat-mode .mi-composer-hint{display:none}
+  .mi-chat-mode .mi-tray{max-height:50dvh}
+  .mi-chat-mode .mi-plan-actions{flex-wrap:wrap}
+  .mi-chat-mode .mi-approve,.mi-chat-mode .mi-cancel{min-height:39px;height:39px}
+}
