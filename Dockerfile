@@ -14,6 +14,7 @@ ENV PYTHONUNBUFFERED=1 \
     MOTIONIT_MODEL_SERVER=/usr/local/bin/llama-server \
     MOTIONIT_CONTEXT_SIZE=8192 \
     HF_HOME=/data/huggingface \
+    LD_LIBRARY_PATH=/opt/llama.cpp/bin \
     KOKORO_MODEL_PATH=/app/models/kokoro-v1.0.int8.onnx \
     KOKORO_VOICES_PATH=/app/models/voices-v1.0.bin
 
@@ -31,8 +32,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN git clone --depth 1 https://github.com/ggml-org/llama.cpp.git /tmp/llama.cpp \
     && cmake -S /tmp/llama.cpp -B /tmp/llama.cpp/build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=OFF -DLLAMA_CURL=ON \
     && cmake --build /tmp/llama.cpp/build --config Release -j 2 --target llama-server \
-    && install -m 0755 /tmp/llama.cpp/build/bin/llama-server /usr/local/bin/llama-server \
-    && rm -rf /tmp/llama.cpp
+    && mkdir -p /opt/llama.cpp/bin \
+    && cp -a /tmp/llama.cpp/build/bin/. /opt/llama.cpp/bin/ \
+    && ln -sf /opt/llama.cpp/bin/llama-server /usr/local/bin/llama-server \
+    && ldd /opt/llama.cpp/bin/llama-server | tee /tmp/llama-ldd.txt \
+    && ! grep -q "not found" /tmp/llama-ldd.txt \
+    && rm -rf /tmp/llama.cpp /tmp/llama-ldd.txt
 
 WORKDIR /app
 RUN mkdir -p /app/models /app/static/motionit /app/motionit
