@@ -15,6 +15,7 @@ let currentPrompt = "";
 let currentAttachments = [];
 let submittingTask = false;
 let currentConversationId = "";
+const disclosureStates = new Map();
 const ACTIVE_TASK_STATES = new Set(["queued_plan","checking_attachments","thinking","planning","revision","chat_responding","chat_thoughts","queued","running"]);
 function setSendButtonState(task = activeTask) {
   const button = $("motionit-send");
@@ -44,6 +45,18 @@ function activateChat(prompt) {
   if (chat) chat.hidden = false;
   if (prompt) currentPrompt = prompt;
 }
+function disclosureKey(taskId, name) { return String(taskId || "") + ":" + name; }
+function rememberDisclosureState(root) {
+  if (!root) return;
+  root.querySelectorAll("details[data-disclosure][data-task-id]").forEach(node => {
+    disclosureStates.set(disclosureKey(node.dataset.taskId, node.dataset.disclosure), !!node.open);
+  });
+  while (disclosureStates.size > 240) disclosureStates.delete(disclosureStates.keys().next().value);
+}
+function disclosureIsOpen(taskId, name, defaultValue) {
+  const key = disclosureKey(taskId, name);
+  return disclosureStates.has(key) ? disclosureStates.get(key) : defaultValue;
+}
 function renderChatActivity(task) {
   const events = task.events || [];
   const streamEvent = [...events].reverse().find(event => event.kind === "stream");
@@ -51,14 +64,16 @@ function renderChatActivity(task) {
   let html = '<article class="mi-chat-process">';
   if (active || task.intent === "chat") {
     const complete = !active;
-    html += '<details class="mi-chat-thinking" ' + (active ? "open" : "") + '><summary><span class="mi-thinking-spinner ' +
+    const isOpen = disclosureIsOpen(task.id, "thinking", active);
+    html += '<details class="mi-chat-thinking" data-disclosure="thinking" data-task-id="' + esc(task.id) + '" ' + (isOpen ? "open" : "") + '><summary><span class="mi-thinking-spinner ' +
       (complete ? "is-complete" : "") + '"></span><strong>Thinking</strong><span class="mi-thinking-caption">' +
       (complete ? "Complete" : esc(task.stage_title || "Considering your message")) + '</span><i class="ph ph-caret-down"></i></summary><div class="mi-chat-thinking-body">' +
       (streamEvent ? esc(streamEvent.message || "") : (complete ? "Reviewed your message and the relevant conversation context." : "Reviewing your message and relevant conversation context.")) +
       '</div></details>';
   }
   if (task.thoughts_text) {
-    html += '<details class="mi-chat-thoughts" open><summary><span class="mi-thoughts-symbol"><i class="ph ph-sparkle"></i></span><strong>Thoughts</strong><i class="ph ph-caret-down"></i></summary><div class="mi-chat-thoughts-body">' +
+    const isOpen = disclosureIsOpen(task.id, "thoughts", false);
+    html += '<details class="mi-chat-thoughts" data-disclosure="thoughts" data-task-id="' + esc(task.id) + '" ' + (isOpen ? "open" : "") + '><summary><span class="mi-thoughts-symbol"><i class="ph ph-sparkle"></i></span><strong>Thoughts</strong><i class="ph ph-caret-down"></i></summary><div class="mi-chat-thoughts-body">' +
       esc(task.thoughts_text) + '</div></details>';
   }
   if (task.status === "chat_responding") {
@@ -153,6 +168,7 @@ function renderChat(task) {
     html += '<div class="mi-chat-live"><span class="mi-thinking-dot" aria-hidden="true"></span><span>' + esc(live) + '</span><i></i><i></i><i></i></div>';
   }
   const wasNearBottom = root.scrollHeight - root.clientHeight - root.scrollTop < 130;
+  rememberDisclosureState(root);
   root.innerHTML = html;
   if (wasNearBottom) root.scrollTop = root.scrollHeight;
 }
@@ -242,8 +258,11 @@ async function loadSkills() {
 async function loadSettings() {
   settings = await callApi("/api/motionit/settings");
   $("motionit-config-banner").hidden = !!settings.configured;
-  setText("motionit-model-name", settings.model || "Qwen3.8-27B");
-  if (!settings.configured) $("motionit-settings").hidden = false;
+  setText("motionit-model-name", settings.model || "agnes-2.5-flash");
+  if (!settings.configured) {
+    $("motionit-settings").hidden = false;
+    setText("motionit-settings-message", "Agnes AI is not configured. Add AGNES_API_KEY to the Modal secret video-hear-secrets.");
+  }
 }
 async function initWorkspace() {
   // Establish the guest cookie first; parallel requests before this call can create different guests.
@@ -258,6 +277,7 @@ function showTray(force) {
   const open = typeof force === "boolean" ? force : tray.hidden;
   tray.hidden = !open;
   $("motionit-tray-toggle").classList.toggle("active", open);
+  if (open) loadSkills().catch(error => setText("motionit-skill-message", error.message));
 }
 function updateMentions() {
   const input = $("motionit-input");
@@ -346,7 +366,9 @@ async function saveModelKey() {
   try {
     const status = await callApi("/api/motionit/settings");
     settings.configured = true;
-    setText("motionit-settings-message", "Motionit runs " + status.model + " locally inside Modal. No external model API key is required.");
+    setText("motionit-settings-message", status.configured
+      ? "Agnes AI is connected · " + status.model + "."
+      : "Agnes AI is not configured. Add AGNES_API_KEY to the Modal secret video-hear-secrets.");
   } catch (error) { setText("motionit-settings-message", error.message); }
 }
 window.motionitSaveModelKey = saveModelKey;
@@ -588,7 +610,7 @@ async function submitTask() {
   if (!prompt) { setText("motionit-error", "Write a message for Motionit."); return; }
   if (!settings || !settings.configured) {
     $("motionit-settings").hidden = false;
-    setText("motionit-settings-message", "The local Motionit model is not ready yet. Check model status and try again.");
+    setText("motionit-settings-message", "Agnes AI is not configured on the server. Add AGNES_API_KEY to the Modal secret video-hear-secrets.");
     return;
   }
   if (taskIsActive()) {
