@@ -2777,6 +2777,7 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
 <div id="ambientBackdrop" aria-hidden="true"><div class="ambient-shot"></div><div class="ambient-shot"></div><div class="ambient-shot"></div></div>
 <header class="wrap top">
   <div class="brand"><span class="brandmark">Ⅱ</span><span>MOTIONIT</span></div>
+  <button id="mobileMenuToggle" class="mi-mobile-menu-toggle" type="button" aria-controls="appSidebar" aria-expanded="false"><i class="ph ph-list" aria-hidden="true"></i><span>Menu</span></button>
   <div class="actions hidden" id="topActions"><button class="btn" onclick="showAuth('login')">Log in</button><button class="btn primary" onclick="showAuth('signup')">Create account</button></div>
 </header>
 
@@ -2803,6 +2804,7 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
 </section>
 
 <section id="dashboard">
+<button id="mobileNavBackdrop" class="mi-mobile-nav-backdrop" type="button" aria-label="Close navigation menu"></button>
 <aside id="appSidebar" aria-label="Workspace navigation">
 <div class="mi-brand"><span class="mi-brandmark" aria-hidden="true"></span><span>Motionit</span></div>
 <nav class="mi-nav">
@@ -2947,7 +2949,9 @@ function toggleAuthMode(){showAuth(authMode==='signup'?'login':'signup');}
 async function submitAuth(){const email=$('authEmail').value.trim(),password=$('authPassword').value,name=$('authName').value.trim();try{const path=authMode==='signup'?'/api/auth/signup':'/api/auth/login';const data=await api(path,{method:'POST',body:JSON.stringify({email,password,name})});token=data.token;localStorage.setItem('vh_token',token);hideAuth();await loadWorkspace();}catch(e){notify('authMessage',e.message,'error');}}
 async function logout(){try{await api('/api/auth/logout',{method:'POST'});}catch(e){}localStorage.removeItem('vh_token');token='';currentUser=null;if(pollTimer)clearInterval(pollTimer);$('dashboard').classList.remove('hidden');$('landing').classList.add('hidden');$('topActions').classList.remove('hidden');$('userLine').textContent='Guest workspace · Sign in to sync across devices';$('workspaceAuthButton').textContent='Sign in';$('workspaceAuthButton').onclick=()=>showAuth('login');$('topActions').classList.add('hidden');$('usageCards').classList.add('hidden');switchTab('motionit');}
 async function loadWorkspace(){try{const me=await api('/api/auth/me');currentUser=me.user;$('landing').classList.add('hidden');$('dashboard').classList.remove('hidden');$('topActions').classList.add('hidden');$('userLine').textContent='Signed in as '+currentUser.email;$('workspaceAuthButton').textContent='Log out';$('workspaceAuthButton').onclick=logout;$('usageCards').classList.remove('hidden');$('accountEmail').value=currentUser.email;$('endpointInfo').textContent='REST base: '+location.origin+'/v1\nMCP endpoint: '+location.origin+'/mcp/\nAuthentication: X-API-Key: vh_live_… or Authorization: Bearer vh_live_…\nSubmit: POST /v1/jobs\nPoll: GET /v1/jobs/{job_id}\nUsage: GET /v1/usage';await Promise.all([loadUsage(),loadJobs(),loadKeys(),loadBillingProviders()]);if(pollTimer)clearInterval(pollTimer);pollTimer=setInterval(()=>{if(token)refreshActiveJobs();},2800);switchTab('motionit');checkPaystackReturn();}catch(e){token='';localStorage.removeItem('vh_token');$('landing').classList.add('hidden');$('dashboard').classList.remove('hidden');$('topActions').classList.remove('hidden');$('userLine').textContent='Guest workspace · Sign in to sync across devices';$('workspaceAuthButton').textContent='Sign in';$('workspaceAuthButton').onclick=()=>showAuth('login');$('topActions').classList.add('hidden');$('usageCards').classList.add('hidden');switchTab('motionit');}}
-function switchTab(name){if(!token&&name!=='motionit'){showAuth('login');return;}activeTab=name;document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));['motionit','transcribe','images','jobs','account','developer','billing'].forEach(n=>{const el=$('tab-'+n);if(el)el.classList.toggle('hidden',n!==name);});document.querySelectorAll('.mi-nav button[data-mi-tab]').forEach(btn=>btn.classList.toggle('active',btn.dataset.miTab===name));if(name==='jobs')loadJobs();if(name==='images')loadRecentImages();}
+function closeMobileNavigation(){document.body.classList.remove('mobile-nav-open');const toggle=$('mobileMenuToggle');if(toggle)toggle.setAttribute('aria-expanded','false');}
+function toggleMobileNavigation(){const open=!document.body.classList.contains('mobile-nav-open');document.body.classList.toggle('mobile-nav-open',open);const toggle=$('mobileMenuToggle');if(toggle)toggle.setAttribute('aria-expanded',open?'true':'false');}
+function switchTab(name){closeMobileNavigation();if(!token&&name!=='motionit'){showAuth('login');return;}activeTab=name;document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));['motionit','transcribe','images','jobs','account','developer','billing'].forEach(n=>{const el=$('tab-'+n);if(el)el.classList.toggle('hidden',n!==name);});document.querySelectorAll('.mi-nav button[data-mi-tab]').forEach(btn=>btn.classList.toggle('active',btn.dataset.miTab===name));if(name==='jobs')loadJobs();if(name==='images')loadRecentImages();}
 function applyBillingPrices(data){
   const currency=data.currency;
   const prices=data.prices||{};
@@ -3112,6 +3116,9 @@ async function revokeKey(id){if(!confirm('Revoke this API key?'))return;try{awai
 async function checkout(plan){const provider=$('provider').value;if(!provider)return notify('billingMessage','No payment provider is connected yet.','error');notify('billingMessage','Creating secure checkout…');try{const data=await api('/api/billing/checkout',{method:'POST',body:JSON.stringify({plan,provider})});location.href=data.checkout_url;}catch(e){notify('billingMessage',e.message,'error');}}
 async function cancelPlan(){if(!confirm('Request cancellation of subscription renewal?'))return;try{const d=await api('/api/billing/cancel',{method:'POST'});notify('billingMessage',d.cancel_at_period_end?'Cancellation scheduled at the end of the billing period.':'Cancellation requested.','success');}catch(e){notify('billingMessage',e.message,'error');}}
 async function checkPaystackReturn(){const params=new URLSearchParams(location.search);try{if(params.get('billing')==='paystack'&&params.get('reference')){const data=await api('/api/billing/verify/paystack/'+encodeURIComponent(params.get('reference')),{method:'POST'});notify('billingMessage',`Payment verified. ${data.plan.toUpperCase()} is active.`,'success');history.replaceState({},'',location.pathname);await loadUsage();}else if(params.get('billing')==='success'&&params.get('session_id')){const data=await api('/api/billing/verify/stripe/'+encodeURIComponent(params.get('session_id')),{method:'POST'});notify('billingMessage',`Payment verified. ${data.plan.toUpperCase()} is active.`,'success');history.replaceState({},'',location.pathname);await loadUsage();}}catch(e){notify('billingMessage',e.message,'error');}}
+$('mobileMenuToggle').addEventListener('click',toggleMobileNavigation);
+$('mobileNavBackdrop').addEventListener('click',closeMobileNavigation);
+document.addEventListener('keydown',event=>{if(event.key==='Escape')closeMobileNavigation();});
 if(token)loadWorkspace();
 </script>
 <script src="/assets/motionit/motionit.js"></script>
