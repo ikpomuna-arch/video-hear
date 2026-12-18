@@ -52,16 +52,16 @@ RUN pip install --no-cache-dir \
     "python-multipart>=0.0.9" \
     "pydantic>=2.6,<3" \
     "requests>=2.31" \
-    "numpy>=1.26,<2" \
+    "numpy>=2.0.2,<3" \
     "onnxruntime==1.20.1" \
-    "librosa>=0.10" \
+    "librosa>=0.10.2.post1,<1" \
     "soundfile>=0.12" \
     "openai>=1.30" \
     "PyJWT>=2.8" \
     "bcrypt>=4.1" \
     "stripe>=8" \
     "cryptography>=42,<46" \
-    "kokoro-onnx>=0.3.8,<1"
+    "kokoro-onnx==0.6.1"
 
 RUN mkdir -p /app/static/fonts \
     && cp /usr/share/fonts/opentype/inter/Inter-Regular.otf /app/static/fonts/inter-regular.otf \
