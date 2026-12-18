@@ -1,0 +1,449 @@
+(() => {
+"use strict";
+const $ = id => document.getElementById(id);
+let attachments = [];
+let activeTask = null;
+let pollTimer = null;
+let settings = null;
+let skills = [];
+let builtins = [];
+let mentionItems = [];
+
+const callApi = async (path, options = {}) => {
+  const headers = { ...(options.headers || {}) };
+  if (typeof token !== "undefined" && token) headers.Authorization = "Bearer " + token;
+  if (options.body !== undefined && !(options.body instanceof FormData)) headers["Content-Type"] = "application/json";
+  const response = await fetch(path, { ...options, headers, credentials: "same-origin" });
+  const data = await response.json().catch(() => ({ detail: "Invalid server response." }));
+  if (!response.ok) throw new Error(data.detail || ("Request failed (" + response.status + ")."));
+  return data;
+};
+const esc = value => String(value == null ? "" : value).replace(/[&<>"']/g, c => ({
+  "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"
+}[c]));
+const setText = (id, value) => { const node = $(id); if (node) node.textContent = value; };
+const selectedSkillIds = () => skills.filter(x => x.enabled).map(x => x.id)
+  .concat(builtins.filter(x => x.selected).map(x => x.id));
+
+function clearAttachments() {
+  attachments.forEach(x => { try { URL.revokeObjectURL(x.url); } catch (_) {} });
+  attachments = [];
+  renderAttachments();
+}
+function renderAttachments() {
+  const root = $("motionit-attachment-chips");
+  if (!root) return;
+  root.innerHTML = attachments.map((item, index) => {
+    let preview = "";
+    if (item.file.type.startsWith("image/")) preview = '<img src="' + item.url + '" alt="">';
+    else if (item.file.type.startsWith("video/")) preview = '<video src="' + item.url + '" muted playsinline></video>';
+    else preview = '<div class="mi-filetype">MEDIA</div>';
+    return '<div class="mi-attachment-chip">' + preview +
+      '<button class="mi-attachment-remove" type="button" data-action="remove-file" data-index="' + index +
+      '" aria-label="Remove ' + esc(item.file.name) + '">×</button></div>';
+  }).join("");
+  setText("motionit-count", attachments.length + " / 20");
+}
+function addAttachments(files) {
+  const incoming = Array.from(files || []);
+  if (attachments.length + incoming.length > 20) {
+    setText("motionit-error", "Motionit accepts no more than 20 image/video attachments. Remove an item or select fewer files.");
+    return;
+  }
+  incoming.forEach(file => {
+    if (!file.type.startsWith("image/") && !file.type.startsWith("video/")) {
+      setText("motionit-error", "Only image and video attachments are accepted.");
+      return;
+    }
+    attachments.push({ file, url: URL.createObjectURL(file) });
+  });
+  renderAttachments();
+  setText("motionit-error", "");
+}
+
+function updateSkillList() {
+  mentionItems = [];
+  builtins.forEach(s => mentionItems.push({ id:s.id, name:s.name, enabled:s.selected, builtin:true }));
+  skills.forEach(s => mentionItems.push({ id:s.id, name:s.name, enabled:s.enabled, builtin:false }));
+  const root = $("motionit-skills-list");
+  const html = [];
+  builtins.forEach(s => {
+    html.push('<div class="mi-skill-row"><div class="mi-skill-copy"><strong>' + esc(s.name) +
+      '</strong><small>' + esc(s.description || "Built-in production skill") + '</small></div>' +
+      '<input class="mi-toggle" type="checkbox" data-action="toggle-builtin" data-id="' + esc(s.id) +
+      '" ' + (s.selected ? "checked" : "") + ' aria-label="Enable ' + esc(s.name) + '"></div>');
+  });
+  skills.forEach(s => {
+    html.push('<div class="mi-skill-row"><div class="mi-skill-copy"><strong>' + esc(s.name) +
+      '</strong><small>' + esc(s.endpoint) + ' · ' + (s.tools || []).length + ' tool(s)</small></div>' +
+      '<input class="mi-toggle" type="checkbox" data-action="toggle-skill" data-id="' + esc(s.id) +
+      '" ' + (s.enabled ? "checked" : "") + ' aria-label="Enable ' + esc(s.name) + '">' +
+      '<button class="mi-icon-btn" type="button" data-action="delete-skill" data-id="' + esc(s.id) +
+      '" title="Remove MCP skill"><i class="ph ph-trash"></i></button></div>');
+  });
+  root.innerHTML = html.join("") || '<div class="mi-empty">No skills connected.</div>';
+}
+async function loadSkills() {
+  const result = await callApi("/api/motionit/skills");
+  builtins = (result.builtins || []).map(s => ({
+    ...s, selected: ["kokoro-tts", "free-imagegen"].includes(s.id)
+  }));
+  skills = result.skills || [];
+  updateSkillList();
+}
+async function loadSettings() {
+  settings = await callApi("/api/motionit/settings");
+  $("motionit-config-banner").hidden = !!settings.configured;
+  setText("motionit-model-name", settings.model || "Qwen3.8-27B");
+  if (!settings.configured) $("motionit-settings").hidden = false;
+}
+async function initWorkspace() {
+  // Establish the guest cookie first; parallel requests before this call can create different guests.
+  await callApi("/api/motionit/session");
+  await Promise.all([loadSkills(), loadSettings()]);
+  await loadHistory();
+}
+
+function showTray(force) {
+  const tray = $("motionit-tray");
+  const open = typeof force === "boolean" ? force : tray.hidden;
+  tray.hidden = !open;
+  $("motionit-tray-toggle").classList.toggle("active", open);
+}
+function updateMentions() {
+  const input = $("motionit-input");
+  const menu = $("motionit-mention-menu");
+  const before = input.value.slice(0, input.selectionStart || 0);
+  const match = before.match(/(?:^|\s)@([^\s@]*)$/);
+  if (!match) { menu.hidden = true; return; }
+  const term = match[1].toLowerCase();
+  const matches = mentionItems.filter(x =>
+    x.name.toLowerCase().includes(term) || x.id.toLowerCase().includes(term)
+  ).slice(0, 7);
+  if (!matches.length) { menu.hidden = true; return; }
+  menu.innerHTML = matches.map(x => '<button type="button" data-action="mention" data-id="' + esc(x.id) +
+    '">@' + esc(x.name) + (x.enabled ? " · enabled" : " · off") + '</button>').join("");
+  menu.hidden = false;
+}
+function insertMention(id) {
+  const input = $("motionit-input");
+  const before = input.value.slice(0, input.selectionStart || 0);
+  const after = input.value.slice(input.selectionStart || 0);
+  const clean = before.replace(/(?:^|\s)@[^\s@]*$/, "");
+  const item = mentionItems.find(x => x.id === id);
+  const text = "@" + (item ? item.name.replace(/\s+/g, "-") : id) + " ";
+  input.value = clean + text + after;
+  input.focus();
+  input.selectionStart = input.selectionEnd = (clean + text).length;
+  $("motionit-mention-menu").hidden = true;
+}
+function toggleBuiltin(id, value) {
+  const item = builtins.find(x => x.id === id);
+  if (item) item.selected = value;
+  updateSkillList();
+}
+async function toggleSkill(id, value) {
+  try {
+    await callApi("/api/motionit/skills/" + encodeURIComponent(id) + "/toggle", {
+      method: "POST", body: JSON.stringify({ enabled: value })
+    });
+    const item = skills.find(x => x.id === id);
+    if (item) item.enabled = value;
+    updateSkillList();
+  } catch (error) { setText("motionit-error", error.message); }
+}
+async function deleteSkill(id) {
+  if (!confirm("Remove this custom MCP skill?")) return;
+  try {
+    await callApi("/api/motionit/skills/" + encodeURIComponent(id), { method: "DELETE" });
+    skills = skills.filter(x => x.id !== id);
+    updateSkillList();
+  } catch (error) { setText("motionit-error", error.message); }
+}
+async function addSkill() {
+  const name = $("motionit-skill-name").value.trim();
+  const endpoint = $("motionit-skill-endpoint").value.trim();
+  const tokenValue = $("motionit-skill-token").value.trim();
+  if (!name || !endpoint) { setText("motionit-skill-message", "Enter a skill name and HTTPS MCP endpoint."); return; }
+  const button = $("motionit-add-skill");
+  button.disabled = true; button.textContent = "Connecting…";
+  try {
+    const result = await callApi("/api/motionit/skills", {
+      method: "POST", body: JSON.stringify({ name, endpoint, token: tokenValue })
+    });
+    skills.push(result.skill);
+    $("motionit-skill-name").value = "";
+    $("motionit-skill-endpoint").value = "";
+    $("motionit-skill-token").value = "";
+    setText("motionit-skill-message", "MCP connected. Switch it on to make its tools available to Motionit.");
+    updateSkillList();
+  } catch (error) { setText("motionit-skill-message", error.message); }
+  finally { button.disabled = false; button.textContent = "Connect MCP"; }
+}
+window.motionitAddSkill = addSkill;
+
+function setPane(name) {
+  if (typeof switchTab === "function") switchTab(name);
+  document.querySelectorAll(".mi-nav button[data-mi-tab]").forEach(button =>
+    button.classList.toggle("active", button.dataset.miTab === name)
+  );
+  if (name === "jobs") loadHistory();
+}
+window.motionitNavigate = setPane;
+window.motionitOpenSettings = () => { $("motionit-settings").hidden = !$("motionit-settings").hidden; };
+
+async function saveModelKey() {
+  const key = $("motionit-model-key").value.trim();
+  if (key.length < 20) { setText("motionit-settings-message", "Enter a valid DeepInfra API key."); return; }
+  const button = $("motionit-save-key");
+  button.disabled = true; button.textContent = "Saving…";
+  try {
+    await callApi("/api/motionit/settings/model-key", {
+      method: "POST", body: JSON.stringify({ api_key: key })
+    });
+    $("motionit-model-key").value = "";
+    settings.configured = true;
+    $("motionit-config-banner").hidden = true;
+    $("motionit-settings").hidden = true;
+    setText("motionit-settings-message", "Model key saved encrypted for this workspace.");
+  } catch (error) { setText("motionit-settings-message", error.message); }
+  finally { button.disabled = false; button.textContent = "Save model key"; }
+}
+window.motionitSaveModelKey = saveModelKey;
+
+function renderWaiting(task) {
+  const copy = task.status === "thinking"
+    ? "Understanding your brief and the uploaded references."
+    : (task.status === "planning" || task.status === "revision"
+      ? "Turning the brief into scenes, motion direction and a production sequence."
+      : "Inspecting the attachments before planning.");
+  const title = task.status === "thinking" ? "Thinking" : (task.status === "planning" || task.status === "revision" ? "Thoughts" : "Checking your references");
+  return '<div class="mi-thinking" role="status" aria-live="polite"><div class="mi-thinking-dot" aria-hidden="true"></div>' +
+    '<div><div class="mi-thinking-title">' + title + '</div><div class="mi-thinking-copy">' + esc(copy) + '</div></div></div>';
+}
+function renderPlan(task) {
+  const p = task.plan || {};
+  const scenes = p.scenes || [];
+  const stages = p.stages || [];
+  const html = [];
+  html.push('<article class="mi-plan-card"><div class="mi-plan-top"><div class="mi-plan-eyebrow">Motionit · approval required</div><h2>' +
+    esc(p.title || "Production plan") + '</h2><p>' + esc(p.planning_summary || "The plan is ready for your review.") +
+    '</p><div class="mi-plan-meta"><span>' + esc(p.aspect_ratio || "16:9") + '</span><span>' +
+    Number(p.duration_seconds || 20) + 's</span><span>' + scenes.length + ' scenes</span><span>' +
+    Number(p.fps || 30) + ' FPS</span></div></div><div class="mi-plan-body"><h3>Creative direction</h3><div class="mi-plan-direction">' +
+    esc(p.creative_direction || p.concept || "") + '</div><h3>Storyboard</h3><div class="mi-scene-list">');
+  scenes.forEach((scene, index) => {
+    html.push('<div class="mi-scene"><span class="mi-scene-number">' + String(index + 1).padStart(2, "0") +
+      '</span><div><strong>' + esc(scene.title || ("Scene " + (index + 1))) + '</strong><p>' +
+      esc(scene.visual || scene.motion || scene.text || "") + '</p></div><time>' +
+      Number(scene.duration_seconds || 0) + 's</time></div>');
+  });
+  html.push('</div><h3>Production checklist</h3><div class="mi-checklist">');
+  stages.forEach(stage => {
+    html.push('<div class="mi-check-stage"><strong>' + esc(stage.title || "Production stage") + '</strong><ul>');
+    (stage.tasks || []).forEach(item => html.push('<li>' + esc(item) + '</li>'));
+    html.push('</ul></div>');
+  });
+  html.push('</div><div class="mi-plan-direction" style="margin-top:15px"><b>Sound design:</b> ' +
+    esc(p.soundtrack_direction || "Original soundtrack") +
+    (p.voiceover_script ? '<br><b>Voiceover:</b> included in this production plan.' : "") +
+    '</div></div><div class="mi-plan-actions"><button class="mi-approve" type="button" data-action="approve" data-id="' +
+    esc(task.id) + '"><i class="ph ph-check"></i> Approve &amp; produce</button><button class="mi-cancel" type="button" data-action="cancel" data-id="' +
+    esc(task.id) + '">Cancel task</button></div><div class="mi-revise"><label for="motionit-revision">Change this plan before approval</label><div class="row"><input id="motionit-revision" maxlength="4000" placeholder="Type something else…"><button type="button" data-action="revise" data-id="' +
+    esc(task.id) + '">Update plan</button></div></div></article>');
+  return html.join("");
+}
+function renderProduction(task) {
+  const stages = task.plan && task.plan.stages ? task.plan.stages : [];
+  const currentStage = task.stage || "";
+  const stageCodes = ["asset_preparation","parallel_production","html_gsap","rendering","quality_check","completed"];
+  const stageIndex = Math.max(0, stageCodes.indexOf(currentStage));
+  const progress = Number(task.progress || 0);
+  const html = [];
+  html.push('<article class="mi-run-card"><div class="mi-run-head"><div class="mi-stage-kicker">' +
+    (task.status === "completed" ? "Finished production" : "Current production stage") +
+    '</div><h2>' + esc(task.stage_title || statusText[task.status] || "Working") +
+    '</h2><div class="mi-run-progress"><i style="width:' + Math.max(0, Math.min(100, progress)) +
+    '%"></i></div></div><div class="mi-run-body"><div class="mi-run-stages">');
+  stages.forEach((stage, index) => {
+    const done = task.status === "completed" || (progress >= ((index + 1) / Math.max(stages.length, 1)) * 100);
+    const active = !done && index === Math.min(stageIndex, stages.length - 1);
+    html.push('<div class="mi-run-stage ' + (done ? "done" : "") + ' ' + (active ? "current" : "") +
+      '"><span class="mi-stage-mark">' + (done ? "✓" : (active ? "•" : String(index + 1))) +
+      '</span><div><strong>' + esc(stage.title || ("Stage " + (index + 1))) + '</strong><p>' +
+      (stage.tasks || []).map(esc).join(" · ") + '</p></div></div>');
+  });
+  html.push('</div><div class="mi-submessages"><h3>Production activity</h3>');
+  const events = (task.events || []).filter(e => e.kind === "submessage" || e.kind === "stage" || e.kind === "status").slice(-8);
+  if (!events.length) html.push("<p>Preparing the first production steps…</p>");
+  events.forEach(event => html.push('<p><b>' + esc(event.title) + ':</b> ' + esc(event.message) + '</p>'));
+  html.push('</div></div>');
+  if (task.status === "running" || task.status === "queued") {
+    html.push('<div class="mi-plan-actions"><button class="mi-cancel" type="button" data-action="cancel" data-id="' +
+      esc(task.id) + '">Cancel production</button></div>');
+  }
+  html.push('</article>');
+  return html.join("");
+}
+const statusText = {
+  queued_plan:"Queued for planning",checking_attachments:"Checking attachments",thinking:"Thinking",planning:"Thoughts",
+  revision:"Updating the plan",awaiting_approval:"Plan ready",queued:"Approved · queued",running:"Producing",
+  completed:"Completed",cancelled:"Cancelled",failed:"Failed"
+};
+function renderTask(task) {
+  activeTask = task;
+  const root = $("motionit-status-zone");
+  if (!root) return;
+  let markup = "";
+  if (["queued_plan","checking_attachments","thinking","planning","revision"].includes(task.status)) markup = renderWaiting(task);
+  else if (task.status === "awaiting_approval") markup = renderPlan(task);
+  else if (["queued","running","completed"].includes(task.status)) markup = renderProduction(task);
+  else if (task.status === "cancelled") markup = '<div class="mi-empty">Task cancelled. Your next request can start below.</div>';
+  else if (task.status === "failed") markup = '<div class="mi-error">' + esc(task.error || "Motionit could not complete this task.") + '</div>';
+  root.innerHTML = markup;
+  const result = $("motionit-result");
+  if (task.status === "completed" && task.download_available) {
+    result.hidden = false;
+    result.innerHTML = '<video controls playsinline preload="metadata" src="' + esc(task.download_url) + '"></video><div class="mi-result-actions"><span class="small">MP4 · ' +
+      esc(task.output_name || "motionit.mp4") + '</span><a class="mi-approve" href="' + esc(task.download_url) +
+      '" download="motionit.mp4" style="text-decoration:none">Download video</a></div>';
+  } else { result.hidden = true; result.innerHTML = ""; }
+  if (task.status !== "failed" && task.status !== "cancelled") setText("motionit-error", "");
+  if (["completed","cancelled","failed"].includes(task.status)) stopPolling();
+  else startPolling(task.id);
+}
+async function pollOnce(id) {
+  const task = await callApi("/api/motionit/tasks/" + encodeURIComponent(id));
+  renderTask(task);
+}
+function startPolling(id) {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(() => pollOnce(id).catch(error => setText("motionit-error", error.message)), 1600);
+}
+function stopPolling() { if (pollTimer) clearInterval(pollTimer); pollTimer = null; }
+
+async function submitTask() {
+  const prompt = $("motionit-input").value.trim();
+  if (!prompt) { setText("motionit-error", "Describe the video you want Motionit to produce."); return; }
+  if (!settings || !settings.configured) {
+    $("motionit-settings").hidden = false;
+    setText("motionit-settings-message", "Connect Qwen cloud inference to start. Model inference is usage-billed.");
+    return;
+  }
+  const button = $("motionit-send");
+  button.disabled = true; button.textContent = "Sending…";
+  setText("motionit-error", "");
+  const body = new FormData();
+  body.append("prompt", prompt);
+  body.append("enabled_skills", JSON.stringify(selectedSkillIds()));
+  attachments.forEach(item => body.append("files", item.file, item.file.name));
+  try {
+    const result = await callApi("/api/motionit/tasks", { method:"POST", body });
+    $("motionit-input").value = "";
+    clearAttachments();
+    const task = await callApi("/api/motionit/tasks/" + encodeURIComponent(result.task_id));
+    renderTask(task);
+    await loadHistory();
+  } catch (error) { setText("motionit-error", error.message); }
+  finally {
+    button.disabled = false;
+    button.innerHTML = '<i class="ph ph-arrow-up"></i><span>Send</span>';
+  }
+}
+async function approveTask(id) {
+  try {
+    await callApi("/api/motionit/tasks/" + encodeURIComponent(id) + "/approve", { method:"POST", body:"{}" });
+    await pollOnce(id); await loadHistory();
+  } catch (error) { setText("motionit-error", error.message); }
+}
+async function reviseTask(id) {
+  const input = $("motionit-revision");
+  const message = input ? input.value.trim() : "";
+  if (!message) return;
+  const button = input.parentElement.querySelector("button");
+  button.disabled = true; button.textContent = "Updating…";
+  try {
+    await callApi("/api/motionit/tasks/" + encodeURIComponent(id) + "/revise", {
+      method:"POST", body:JSON.stringify({ message })
+    });
+    await pollOnce(id);
+  } catch (error) { setText("motionit-error", error.message); }
+  finally { button.disabled = false; button.textContent = "Update plan"; }
+}
+async function cancelTask(id) {
+  if (!confirm("Cancel this Motionit task? Planning or production will stop.")) return;
+  try {
+    await callApi("/api/motionit/tasks/" + encodeURIComponent(id) + "/cancel", { method:"POST", body:"{}" });
+    stopPolling(); await pollOnce(id);
+  } catch (error) { setText("motionit-error", error.message); }
+}
+async function loadHistory() {
+  try {
+    const data = await callApi("/api/motionit/tasks");
+    const root = $("motionit-history-list");
+    if (!root) return;
+    root.innerHTML = (data.tasks || []).map(task =>
+      '<div class="mi-history-row"><div><strong>' + esc((task.plan && task.plan.title) || task.prompt.slice(0,70)) +
+      '</strong><small>' + esc(statusText[task.status] || task.status) + ' · ' +
+      new Date(task.created_at * 1000).toLocaleString() + '</small></div><button type="button" data-action="open-task" data-id="' +
+      esc(task.id) + '">Open</button></div>'
+    ).join("") || '<div class="mi-empty">Your production history will appear here.</div>';
+  } catch (error) { setText("motionit-error", error.message); }
+}
+async function openTask(id) {
+  try {
+    const task = await callApi("/api/motionit/tasks/" + encodeURIComponent(id));
+    setPane("motionit"); renderTask(task);
+  } catch (error) { setText("motionit-error", error.message); }
+}
+function handleClick(event) {
+  const button = event.target.closest("[data-action]");
+  if (!button) return;
+  const action = button.dataset.action, id = button.dataset.id;
+  if (action === "remove-file") {
+    const index = Number(button.dataset.index);
+    if (attachments[index]) { URL.revokeObjectURL(attachments[index].url); attachments.splice(index,1); renderAttachments(); }
+  } else if (action === "toggle-builtin") {
+    toggleBuiltin(id, button.checked);
+  } else if (action === "toggle-skill") {
+    toggleSkill(id, button.checked);
+  } else if (action === "delete-skill") {
+    deleteSkill(id);
+  } else if (action === "mention") {
+    insertMention(id);
+  } else if (action === "approve") {
+    approveTask(id);
+  } else if (action === "revise") {
+    reviseTask(id);
+  } else if (action === "cancel") {
+    cancelTask(id);
+  } else if (action === "open-task") {
+    openTask(id);
+  }
+}
+function init() {
+  $("motionit-file-picker").addEventListener("change", event => {
+    addAttachments(event.target.files); event.target.value = "";
+  });
+  $("motionit-input").addEventListener("input", updateMentions);
+  $("motionit-input").addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault(); submitTask();
+    }
+    if (event.key === "Escape") $("motionit-mention-menu").hidden = true;
+  });
+  $("motionit-tray-toggle").addEventListener("click", () => showTray());
+  $("motionit-send").addEventListener("click", submitTask);
+  $("motionit-settings-close").addEventListener("click", () => { $("motionit-settings").hidden = true; });
+  $("motionit-new-task").addEventListener("click", () => {
+    stopPolling(); activeTask = null; $("motionit-status-zone").innerHTML = "";
+    $("motionit-result").hidden = true; $("motionit-input").focus();
+  });
+  $("motionit-add-skill").addEventListener("click", addSkill);
+  $("motionit-save-key").addEventListener("click", saveModelKey);
+  document.addEventListener("click", handleClick);
+  Promise.resolve().then(initWorkspace).catch(error => setText("motionit-error", error.message));
+}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+else init();
+})();
