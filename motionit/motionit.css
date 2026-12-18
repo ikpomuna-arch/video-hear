@@ -101,7 +101,58 @@ main.wrap{width:100%;max-width:none;margin:0;padding:0 0 30px}
 #tab-transcribe.hidden,#tab-images.hidden,#tab-jobs.hidden,#tab-account.hidden,#tab-developer.hidden,#tab-billing.hidden,#tab-motionit.hidden{display:none!important}
 #appSidebar .mi-nav button:focus-visible,.mi-icon-btn:focus-visible,.mi-send-btn:focus-visible{outline:2px solid #bdf0cd;outline-offset:2px}
 @media(max-width:850px){#dashboard{grid-template-columns:70px minmax(0,1fr)}#appSidebar{padding:18px 8px}.mi-brand{justify-content:center;padding:7px 0 23px}.mi-brand span:last-child,.mi-nav button .mi-nav-text,.mi-nav .mi-nav-label,.mi-model-pill span,.mi-side-account{display:none}.mi-nav button{justify-content:center;padding:0}.mi-nav button .ph{width:auto;font-size:20px}.mi-sidebar-bottom{display:flex;justify-content:center}#dashboard>.glass.panel,#tab-motionit,#tab-images,#tab-transcribe,#tab-jobs,#tab-account,#tab-developer,#tab-billing{width:calc(100% - 28px)!important}}
-@media(max-width:560px){#dashboard{grid-template-columns:1fr;grid-template-rows:1fr 66px;min-height:calc(100dvh - 60px)}#dashboard>#tab-motionit,#dashboard>.hero,#dashboard>#usageCards,#dashboard>.glass.panel,#tab-motionit,#tab-images,#tab-transcribe,#tab-jobs,#tab-account,#tab-developer,#tab-billing{grid-column:1!important}#appSidebar{position:fixed;left:0;right:0;bottom:0;top:auto;width:100%;height:66px;padding:7px 8px calc(7px + env(safe-area-inset-bottom));border-right:0;border-top:1px solid var(--mi-border);display:block;background:rgba(8,11,9,.96)}.mi-brand,.mi-sidebar-bottom{display:none}.mi-nav{display:flex;justify-content:space-around;gap:2px}.mi-nav .mi-nav-label{display:none}.mi-nav button{flex:1;height:48px;min-height:48px;flex-direction:column;gap:2px;padding:2px;font-size:9px}.mi-nav button .mi-nav-text{display:block;font-size:9px}.mi-nav button .ph{font-size:19px}#dashboard>.hero{padding:8px 0!important}#dashboard>.glass.panel,#tab-motionit,#tab-images,#tab-transcribe,#tab-jobs,#tab-account,#tab-developer,#tab-billing{width:calc(100% - 22px)!important;margin:8px auto!important}#tab-motionit{padding-bottom:95px!important}.mi-home{padding-top:5px}.mi-intro{padding:24px 4px 17px}.mi-intro h1{font-size:37px}.mi-intro p{font-size:12px}.mi-config-banner{align-items:flex-start;padding:11px}.mi-plan-top,.mi-plan-body,.mi-run-head,.mi-run-body{padding-left:14px;padding-right:14px}.mi-plan-actions{padding:13px 14px}.mi-revise{padding:0 14px 15px}.mi-plan-top h2{font-size:21px}.mi-revise .row{flex-wrap:wrap}.mi-revise input{flex-basis:100%}.mi-revise button{width:100%}}
+/* Mobile uses a real off-canvas workspace drawer; navigation never occupies the bottom edge. */
+.mi-mobile-menu-toggle{display:none}
+.mi-mobile-nav-backdrop{display:none}
+@media(max-width:850px){
+  #dashboard{grid-template-columns:70px minmax(0,1fr)}
+  #appSidebar{padding:18px 8px}
+  .mi-brand{justify-content:center;padding:7px 0 23px}
+  .mi-brand span:last-child,.mi-nav button .mi-nav-text,.mi-nav .mi-nav-label,.mi-model-pill span,.mi-side-account{display:none}
+  .mi-nav button{justify-content:center;padding:0}
+  .mi-nav button .ph{width:auto;font-size:20px}
+  .mi-sidebar-bottom{display:flex;justify-content:center}
+  #dashboard>.glass.panel,#tab-motionit,#tab-images,#tab-transcribe,#tab-jobs,#tab-account,#tab-developer,#tab-billing{width:calc(100% - 28px)!important}
+}
+@media(max-width:560px){
+  #dashboard{grid-template-columns:minmax(0,1fr);grid-template-rows:auto;min-height:calc(100dvh - 60px)}
+  #dashboard>#tab-motionit,#dashboard>.hero,#dashboard>#usageCards,#dashboard>.glass.panel,#tab-motionit,#tab-images,#tab-transcribe,#tab-jobs,#tab-account,#tab-developer,#tab-billing{grid-column:1!important}
+  #appSidebar{
+    position:fixed;left:0;right:auto;top:0;bottom:0;width:min(292px,86vw);height:100dvh;
+    padding:22px 15px calc(18px + env(safe-area-inset-bottom));border-right:1px solid var(--mi-border);
+    border-top:0;display:flex;flex-direction:column;align-self:auto;background:rgba(8,11,9,.985);
+    box-shadow:24px 0 70px rgba(0,0,0,.48);backdrop-filter:blur(28px);z-index:31;
+    transform:translateX(-105%);transition:transform .24s cubic-bezier(.2,.75,.2,1);visibility:hidden
+  }
+  body.mobile-nav-open #appSidebar{transform:translateX(0);visibility:visible}
+  .mi-brand{display:flex;justify-content:flex-start;padding:6px 10px 26px}
+  .mi-brand span:last-child{display:block}
+  .mi-sidebar-bottom{display:block;margin-top:auto}
+  .mi-model-pill span,.mi-side-account{display:block}
+  .mi-nav{display:grid;gap:5px}
+  .mi-nav .mi-nav-label{display:block;margin:17px 10px 5px}
+  .mi-nav button{height:46px;min-height:46px;flex-direction:row;justify-content:flex-start;gap:12px;padding:0 12px;font-size:13px}
+  .mi-nav button .mi-nav-text{display:block;font-size:13px}
+  .mi-nav button .ph{width:20px;font-size:19px}
+  .mi-mobile-menu-toggle{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:0 13px;border:1px solid var(--mi-border);border-radius:11px;background:rgba(255,255,255,.055);color:#e7eee9;font-size:12px}
+  .mi-mobile-nav-backdrop{position:fixed;inset:0;z-index:30;display:block;background:rgba(0,0,0,.58);opacity:0;visibility:hidden;transition:opacity .2s,visibility .2s}
+  body.mobile-nav-open .mi-mobile-nav-backdrop{opacity:1;visibility:visible}
+  #dashboard>.hero{padding:8px 0!important}
+  #dashboard>.glass.panel,#tab-motionit,#tab-images,#tab-transcribe,#tab-jobs,#tab-account,#tab-developer,#tab-billing{width:calc(100% - 22px)!important;margin:8px auto!important}
+  #tab-motionit{padding-bottom:28px!important}
+  .mi-home{padding-top:5px}
+  .mi-intro{padding:24px 4px 17px}
+  .mi-intro h1{font-size:37px}
+  .mi-intro p{font-size:12px}
+  .mi-config-banner{align-items:flex-start;padding:11px}
+  .mi-plan-top,.mi-plan-body,.mi-run-head,.mi-run-body{padding-left:14px;padding-right:14px}
+  .mi-plan-actions{padding:13px 14px}
+  .mi-revise{padding:0 14px 15px}
+  .mi-plan-top h2{font-size:21px}
+  .mi-revise .row{flex-wrap:wrap}
+  .mi-revise input{flex-basis:100%}
+  .mi-revise button{width:100%}
+}
 @media(prefers-reduced-motion:reduce){.mi-thinking-dot:before,.mi-thinking-dot:after,.mi-pulse{animation:none!important}}
 
 /* Motion-style editor surface: one preview, a compact timeline and conversational revisions. */
