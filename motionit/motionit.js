@@ -13,6 +13,29 @@ let mentionItems = [];
 
 let currentPrompt = "";
 let currentAttachments = [];
+let submittingTask = false;
+const ACTIVE_TASK_STATES = new Set(["queued_plan","checking_attachments","thinking","planning","revision","queued","running"]);
+function setSendButtonState(task = activeTask) {
+  const button = $("motionit-send");
+  if (!button) return;
+  const active = submittingTask || (task && ACTIVE_TASK_STATES.has(task.status));
+  button.classList.toggle("is-stop", !!active);
+  button.setAttribute("aria-label", active ? "Stop current task" : "Send request");
+  button.title = active ? "Stop current task" : "Send request";
+  if (submittingTask && !(task && ACTIVE_TASK_STATES.has(task.status))) {
+    button.disabled = true;
+    button.innerHTML = '<i class="ph ph-square"></i>';
+  } else if (active) {
+    button.disabled = false;
+    button.innerHTML = '<i class="ph ph-square"></i>';
+  } else {
+    button.disabled = false;
+    button.innerHTML = '<i class="ph ph-arrow-up"></i><span>Send</span>';
+  }
+}
+function taskIsActive(task = activeTask) {
+  return !!task && ACTIVE_TASK_STATES.has(task.status);
+}
 function activateChat(prompt) {
   const home = document.querySelector(".mi-home");
   if (home) home.classList.add("mi-chat-mode");
@@ -25,6 +48,7 @@ function renderChat(task) {
   const title = task.project_title || (task.plan && task.plan.title) || "Naming your project…";
   setText("motionit-project-title", title);
   setText("motionit-chat-status", statusText[task.status] || task.status || "Working");
+  setSendButtonState(task);
   const root = $("motionit-messages");
   if (!root) return;
   const userText = task.prompt || currentPrompt;
@@ -242,22 +266,58 @@ async function saveModelKey() {
 }
 window.motionitSaveModelKey = saveModelKey;
 
+function renderEventRows(events, limit = 20) {
+  const rows = (events || []).filter(event => event.kind !== "stream").slice(-limit);
+  if (!rows.length) return '<p class="mi-stage-empty">Activity will appear here as Motionit progresses.</p>';
+  return '<ol class="mi-stage-events">' + rows.map((event, index) => {
+    const stamp = event.created_at ? new Date(Number(event.created_at) * 1000).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}) : "";
+    return '<li><span class="mi-stage-event-mark">' + (index + 1).toString().padStart(2,"0") +
+      '</span><div><strong>' + esc(event.title || "Update") + '</strong><p>' + esc(event.message || "") +
+      '</p></div><time>' + esc(stamp) + '</time></li>';
+  }).join("") + '</ol>';
+}
 function renderWaiting(task) {
-  const copy = task.status === "thinking"
-    ? "Understanding your brief and the uploaded references."
-    : (task.status === "planning" || task.status === "revision"
-      ? "Turning the brief into scenes, motion direction and a production sequence."
-      : "Inspecting the attachments before planning.");
-  const title = task.status === "thinking" ? "Thinking" : (task.status === "planning" || task.status === "revision" ? "Thoughts" : "Checking your references");
-  return '<div class="mi-thinking" role="status" aria-live="polite"><div class="mi-thinking-dot" aria-hidden="true"></div>' +
-    '<div><div class="mi-thinking-title">' + title + '</div><div class="mi-thinking-copy">' + esc(copy) + '</div></div></div>';
+  const events = task.events || [];
+  const isThinking = task.status === "thinking";
+  const isPlanning = ["planning","revision"].includes(task.status);
+  const stageTitle = isThinking ? "Thinking" : (isPlanning ? "Planning" : "Preparing your request");
+  const stageCopy = isThinking
+    ? "Motionit is examining your brief and references, checking the creative constraints, and identifying the information needed for a coherent video plan."
+    : (isPlanning
+      ? "The initial assessment is complete. Motionit is translating the brief into a structured creative direction, scene sequence, motion language and production checklist."
+      : "Your request and attachments are being validated before model work begins.");
+  const streamEvent = [...events].reverse().find(event => event.kind === "stream");
+  const thoughts = task.reference_summary || "";
+  let html = '<section class="mi-ai-flow">';
+  if (isPlanning) {
+    html += '<article class="mi-ai-stage mi-ai-stage-complete"><div class="mi-ai-stage-head"><span class="mi-ai-stage-index">01</span><div><span class="mi-ai-kicker">Completed assessment</span><h2>Thoughts</h2><p>Reference review and brief assessment are complete.</p></div><span class="mi-ai-stage-state">Complete <i class="ph ph-check-circle"></i></span></div>' +
+      '<details class="mi-ai-disclosure"><summary>View the assessment summary <i class="ph ph-caret-down"></i></summary><div class="mi-ai-disclosure-body">' +
+      (thoughts ? '<p>' + esc(thoughts) + '</p>' : '<p>Motionit completed the initial assessment. No separate reference summary was returned.</p>') +
+      '</div></details></article>';
+  }
+  html += '<article class="mi-ai-stage mi-ai-stage-active"><div class="mi-ai-stage-head"><span class="mi-ai-stage-index">' +
+    (isPlanning ? "02" : "01") + '</span><div><span class="mi-ai-kicker">' +
+    (isThinking ? "Model activity" : (isPlanning ? "Creative development" : "Request intake")) +
+    '</span><h2>' + stageTitle + '</h2><p>' + esc(stageCopy) + '</p></div><span class="mi-ai-pulse"><i></i> In progress</span></div>' +
+    '<details class="mi-ai-disclosure" open><summary>' +
+    (isThinking ? "Show thinking activity" : "Show planning activity") +
+    ' <i class="ph ph-caret-down"></i></summary><div class="mi-ai-disclosure-body">';
+  if (streamEvent && isPlanning) {
+    html += '<div class="mi-ai-live-summary"><span class="mi-ai-live-label">Latest model-generated progress summary</span><p>' +
+      esc(streamEvent.message || "") + '</p></div>';
+  } else {
+    html += '<div class="mi-ai-live-summary"><span class="mi-ai-live-label">Current activity</span><p>' +
+      esc(task.stage_title || stageTitle) + '. Motionit is processing the current step and will update this panel as new progress is available.</p></div>';
+  }
+  html += renderEventRows(events, 20) + '</div></details></article></section>';
+  return html;
 }
 function renderPlan(task) {
   const p = task.plan || {};
   const scenes = p.scenes || [];
   const stages = p.stages || [];
   const html = [];
-  html.push('<article class="mi-plan-card"><div class="mi-plan-top"><div class="mi-plan-eyebrow">Motionit · approval required</div><h2>' +
+  html.push('<article class="mi-plan-card"><div class="mi-plan-top"><div class="mi-plan-eyebrow"><i class="ph ph-sparkle"></i> YOUR PRODUCTION PLAN · READY FOR REVIEW</div><h2>' +
     esc(p.title || "Production plan") + '</h2><p>' + esc(p.planning_summary || "The plan is ready for your review.") +
     '</p><div class="mi-plan-meta"><span>' + esc(p.aspect_ratio || "16:9") + '</span><span>' +
     Number(p.duration_seconds || 20) + 's</span><span>' + scenes.length + ' scenes</span><span>' +
@@ -279,9 +339,9 @@ function renderPlan(task) {
     esc(p.soundtrack_direction || "Original soundtrack") +
     (p.voiceover_script ? '<br><b>Voiceover:</b> included in this production plan.' : "") +
     '</div></div><div class="mi-plan-actions"><button class="mi-approve" type="button" data-action="approve" data-id="' +
-    esc(task.id) + '"><i class="ph ph-check"></i> Approve &amp; produce</button><button class="mi-cancel" type="button" data-action="cancel" data-id="' +
-    esc(task.id) + '">Cancel task</button></div><div class="mi-revise"><label for="motionit-revision">Change this plan before approval</label><div class="row"><input id="motionit-revision" maxlength="4000" placeholder="Type something else…"><button type="button" data-action="revise" data-id="' +
-    esc(task.id) + '">Update plan</button></div></div></article>');
+    esc(task.id) + '"><i class="ph ph-play"></i> Approve &amp; produce</button><button class="mi-cancel" type="button" data-action="cancel" data-id="' +
+    esc(task.id) + '"><i class="ph ph-x"></i> Cancel</button></div><div class="mi-revise"><label for="motionit-revision">Tell Motionit what to change</label><div class="row"><input id="motionit-revision" maxlength="4000" placeholder="Describe a different direction or adjust this plan…"><button type="button" data-action="revise" data-id="' +
+    esc(task.id) + '"><i class="ph ph-arrow-right"></i> Update plan</button></div></div></article>');
   return html.join("");
 }
 function renderProduction(task) {
@@ -387,6 +447,7 @@ function renderTask(task) {
     }
   } else { result.hidden = true; result.innerHTML = ""; }
   if (task.status !== "failed" && task.status !== "cancelled") setText("motionit-error", "");
+  setSendButtonState(task);
   if (["completed","cancelled","failed"].includes(task.status)) stopPolling();
   else startPolling(task.id);
 }
@@ -415,8 +476,13 @@ async function submitTask() {
     setText("motionit-settings-message", "Connect Qwen cloud inference to start. Model inference is usage-billed.");
     return;
   }
+  if (taskIsActive()) {
+    setText("motionit-error", "Motionit is already processing this request. Stop it before starting another.");
+    return;
+  }
   const button = $("motionit-send");
-  button.disabled = true; button.textContent = "Sending…";
+  submittingTask = true;
+  setSendButtonState(null);
   setText("motionit-error", "");
   currentPrompt = prompt;
   currentAttachments = attachments.map(x => x.file.name);
@@ -439,8 +505,8 @@ async function submitTask() {
     if (root) root.innerHTML += '<article class="mi-chat-message mi-chat-assistant is-error"><div class="mi-chat-avatar">AI</div><div class="mi-chat-message-body"><strong>Request could not start</strong><p>' + esc(error.message) + '</p></div></article>';
   }
   finally {
-    button.disabled = false;
-    button.innerHTML = '<i class="ph ph-arrow-up"></i><span>Send</span>';
+    submittingTask = false;
+    setSendButtonState(activeTask);
   }
 }
 async function approveTask(id) {
@@ -463,8 +529,8 @@ async function reviseTask(id) {
   } catch (error) { setText("motionit-error", error.message); }
   finally { button.disabled = false; button.textContent = "Update plan"; }
 }
-async function cancelTask(id) {
-  if (!confirm("Cancel this Motionit task? Planning or production will stop.")) return;
+async function cancelTask(id, askFirst = true) {
+  if (askFirst && !confirm("Cancel this Motionit task? Planning or production will stop.")) return;
   try {
     await callApi("/api/motionit/tasks/" + encodeURIComponent(id) + "/cancel", { method:"POST", body:"{}" });
     stopPolling(); await pollOnce(id);
@@ -588,15 +654,19 @@ function init() {
   $("motionit-input").addEventListener("input", updateMentions);
   $("motionit-input").addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-      event.preventDefault(); submitTask();
+      event.preventDefault(); if (!taskIsActive() && !submittingTask) submitTask();
     }
     if (event.key === "Escape") $("motionit-mention-menu").hidden = true;
   });
   $("motionit-tray-toggle").addEventListener("click", () => showTray());
-  $("motionit-send").addEventListener("click", submitTask);
+  $("motionit-send").addEventListener("click", () => {
+    if (submittingTask) return;
+    if (taskIsActive()) cancelTask(activeTask.id, false);
+    else submitTask();
+  });
   $("motionit-settings-close").addEventListener("click", () => { $("motionit-settings").hidden = true; });
   $("motionit-new-task").addEventListener("click", () => {
-    stopPolling(); activeTask = null; currentPrompt = ""; currentAttachments = [];
+    stopPolling(); activeTask = null; submittingTask = false; setSendButtonState(null); currentPrompt = ""; currentAttachments = [];
     const home = document.querySelector(".mi-home"); if (home) home.classList.remove("mi-chat-mode");
     $("motionit-chat").hidden = true; $("motionit-messages").innerHTML = "";
     $("motionit-status-zone").innerHTML = ""; $("motionit-result").hidden = true;
