@@ -14,7 +14,8 @@ let mentionItems = [];
 let currentPrompt = "";
 let currentAttachments = [];
 let submittingTask = false;
-const ACTIVE_TASK_STATES = new Set(["queued_plan","checking_attachments","thinking","planning","revision","queued","running"]);
+let currentConversationId = "";
+const ACTIVE_TASK_STATES = new Set(["queued_plan","checking_attachments","thinking","planning","revision","chat_responding","chat_thoughts","queued","running"]);
 function setSendButtonState(task = activeTask) {
   const button = $("motionit-send");
   if (!button) return;
@@ -43,35 +44,86 @@ function activateChat(prompt) {
   if (chat) chat.hidden = false;
   if (prompt) currentPrompt = prompt;
 }
+function renderChatActivity(task) {
+  const events = task.events || [];
+  const streamEvent = [...events].reverse().find(event => event.kind === "stream");
+  const active = !["completed","failed","cancelled","awaiting_approval"].includes(task.status);
+  let html = '<article class="mi-chat-process">';
+  if (active || task.intent === "chat") {
+    const complete = !active;
+    html += '<details class="mi-chat-thinking" ' + (active ? "open" : "") + '><summary><span class="mi-thinking-spinner ' +
+      (complete ? "is-complete" : "") + '"></span><strong>Thinking</strong><span class="mi-thinking-caption">' +
+      (complete ? "Complete" : esc(task.stage_title || "Considering your message")) + '</span><i class="ph ph-caret-down"></i></summary><div class="mi-chat-thinking-body">' +
+      (streamEvent ? esc(streamEvent.message || "") : (complete ? "Reviewed your message and the relevant conversation context." : "Reviewing your message and relevant conversation context.")) +
+      '</div></details>';
+  }
+  if (task.thoughts_text) {
+    html += '<details class="mi-chat-thoughts" open><summary><span class="mi-thoughts-symbol"><i class="ph ph-sparkle"></i></span><strong>Thoughts</strong><i class="ph ph-caret-down"></i></summary><div class="mi-chat-thoughts-body">' +
+      esc(task.thoughts_text) + '</div></details>';
+  }
+  if (task.status === "chat_responding") {
+    html += '<div class="mi-chat-live-answer"><span class="mi-thinking-spinner"></span><span>Writing response…</span></div>';
+  }
+  if (task.status === "failed") html += '<div class="mi-chat-failure">' + esc(task.error || "Motionit could not complete the response.") + '</div>';
+  else if (task.status === "cancelled") html += '<div class="mi-chat-failure">Response cancelled.</div>';
+  html += '</article>';
+  return html;
+}
+function renderMessageActions(message) {
+  if (!["completed","failed","cancelled"].includes(message.task_status || "completed")) return "";
+  return '<div class="mi-message-actions"><button type="button" data-action="like" data-id="' + esc(message.task_id) +
+    '" class="' + (message.liked ? 'is-active' : '') + '" aria-label="Like response" title="Like"><i class="ph ph-thumbs-up"></i></button>' +
+    '<button type="button" data-action="share" data-id="' + esc(message.task_id) +
+    '" aria-label="Share response" title="Share"><i class="ph ph-share-network"></i></button></div>';
+}
 function renderChat(task) {
   activateChat(task.prompt || currentPrompt);
-  const title = task.project_title || (task.plan && task.plan.title) || "Naming your project…";
+  currentConversationId = task.conversation_id || currentConversationId;
+  const title = task.project_title || (task.plan && task.plan.title) || "New chat";
   setText("motionit-project-title", title);
-  setText("motionit-chat-status", statusText[task.status] || task.status || "Working");
+  setText("motionit-chat-status", statusText[task.status] || task.status || "Ready");
+  const kicker = document.querySelector(".mi-chat-project-kicker");
+  if (kicker) kicker.textContent = task.intent === "production" ? "VIDEO PROJECT" : "CONVERSATION";
+  const newButton = $("motionit-new-task");
+  if (newButton) newButton.innerHTML = '<i class="ph ph-plus"></i> New chat';
   setSendButtonState(task);
   const root = $("motionit-messages");
   if (!root) return;
-  const userText = task.prompt || currentPrompt;
-  const attachmentsText = (task.attachments || []).map(x => x.filename).join(" · ");
-  let html = '<article class="mi-chat-message mi-chat-user"><div class="mi-chat-avatar">YOU</div><div class="mi-chat-message-body"><div class="mi-chat-author">You</div><p>' + esc(userText) + '</p>' +
-    (attachmentsText ? '<small class="mi-chat-attachments"><i class="ph ph-paperclip"></i> ' + esc(attachmentsText) + '</small>' : '') + '</div></article>';
-  (task.events || []).forEach(event => {
-    if (event.kind === "revision") {
-      html += '<article class="mi-chat-message mi-chat-user"><div class="mi-chat-avatar">YOU</div><div class="mi-chat-message-body"><div class="mi-chat-author">You · Project edit</div><p>' + esc(event.message || "") + '</p></div></article>';
-      return;
-    }
-    const isError = event.kind === "error";
-    const isRename = event.kind === "rename";
-    html += '<article class="mi-chat-message mi-chat-assistant ' + (isError ? 'is-error' : '') + '"><div class="mi-chat-avatar">AI</div><div class="mi-chat-message-body"><div class="mi-chat-author">Motionit' +
-      (isRename ? ' · Project name' : '') + '</div><strong>' + esc(event.title || "Update") + '</strong><p>' + esc(event.message || "") + '</p></div></article>';
-  });
-  if (!["completed","failed","cancelled","awaiting_approval"].includes(task.status)) {
-    html += '<div class="mi-chat-live"><span class="mi-thinking-dot" aria-hidden="true"></span><span>' +
-      esc(task.stage_title || statusText[task.status] || "Motionit is working") + '</span><i></i><i></i><i></i></div>';
+  const messages = task.conversation_messages || [];
+  let html = "";
+  if (messages.length) {
+    messages.forEach(message => {
+      const isUser = message.role === "user";
+      let attached = [];
+      try { attached = JSON.parse(message.attachments_json || "[]"); } catch (_) {}
+      html += '<article class="mi-chat-message ' + (isUser ? "mi-chat-user" : "mi-chat-assistant") + '">' +
+        '<div class="mi-chat-avatar">' + (isUser ? "YOU" : '<i class="ph ph-sparkle"></i>') + '</div>' +
+        '<div class="mi-chat-message-body"><div class="mi-chat-author">' + (isUser ? "You" : "Motionit") + '</div>' +
+        '<p>' + esc(message.content || "") + '</p>' +
+        (attached.length ? '<small class="mi-chat-attachments"><i class="ph ph-paperclip"></i> ' +
+          esc(attached.map(x => x.filename).join(" · ")) + '</small>' : '') +
+        (!isUser ? renderMessageActions(message) : '') + '</div></article>';
+    });
+  } else {
+    const attachmentsText = (task.attachments || []).map(x => x.filename).join(" · ");
+    html = '<article class="mi-chat-message mi-chat-user"><div class="mi-chat-avatar">YOU</div><div class="mi-chat-message-body"><div class="mi-chat-author">You</div><p>' +
+      esc(task.prompt || currentPrompt) + '</p>' + (attachmentsText ? '<small class="mi-chat-attachments"><i class="ph ph-paperclip"></i> ' + esc(attachmentsText) + '</small>' : '') +
+      '</div></article>';
+    (task.events || []).forEach(event => {
+      if (["status","stage","stream","request","thoughts","answer"].includes(event.kind) || event.kind === "revision") return;
+      html += '<article class="mi-chat-message mi-chat-assistant"><div class="mi-chat-avatar"><i class="ph ph-sparkle"></i></div><div class="mi-chat-message-body"><div class="mi-chat-author">Motionit</div><p>' +
+        esc(event.message || event.title || "") + '</p></div></article>';
+    });
   }
-  const wasNearBottom = root.scrollHeight - root.clientHeight - root.scrollTop < 110;
+  if (task.intent === "chat" || task.intent === "auto") html += renderChatActivity(task);
+  else if (!["completed","failed","cancelled","awaiting_approval"].includes(task.status)) {
+    const live = task.stage_title || statusText[task.status] || "Motionit is working";
+    html += '<div class="mi-chat-live"><span class="mi-thinking-dot" aria-hidden="true"></span><span>' + esc(live) + '</span><i></i><i></i><i></i></div>';
+  }
+  const wasNearBottom = root.scrollHeight - root.clientHeight - root.scrollTop < 130;
   root.innerHTML = html;
   if (wasNearBottom) root.scrollTop = root.scrollHeight;
+  loadConversations();
 }
 
 const callApi = async (path, options = {}) => {
@@ -166,7 +218,8 @@ async function initWorkspace() {
   // Establish the guest cookie first; parallel requests before this call can create different guests.
   await callApi("/api/motionit/session");
   await Promise.all([loadSkills(), loadSettings()]);
-  await loadHistory();
+  buildChatSidebar();
+  await Promise.all([loadHistory(),loadConversations()]);
 }
 
 function showTray(force) {
@@ -252,6 +305,7 @@ function setPane(name) {
   document.querySelectorAll(".mi-nav button[data-mi-tab]").forEach(button =>
     button.classList.toggle("active", button.dataset.miTab === name)
   );
+  document.body.classList.toggle("motionit-claude-mode",name==="motionit");
   if (name === "jobs") loadHistory();
 }
 window.motionitNavigate = setPane;
@@ -414,11 +468,15 @@ function renderTask(task) {
   const root = $("motionit-status-zone");
   if (!root) return;
   let markup = "";
-  if (["queued_plan","checking_attachments","thinking","planning","revision"].includes(task.status)) markup = renderWaiting(task);
+  if (task.intent === "chat" || task.intent === "auto") markup = "";
+  else if (["queued_plan","checking_attachments","thinking","planning","revision"].includes(task.status)) markup = renderWaiting(task);
   else if (task.status === "awaiting_approval") markup = renderPlan(task);
   else if (["queued","running","completed"].includes(task.status)) markup = renderProduction(task);
   else if (task.status === "cancelled") markup = '<div class="mi-empty">Task cancelled. Your next request can start below.</div>';
   else if (task.status === "failed") markup = '<div class="mi-error">' + esc(task.error || "Motionit could not complete this task.") + '</div>';
+  if (task.intent === "production" && ["completed","failed","cancelled"].includes(task.status)) {
+    markup += '<div class="mi-task-feedback"><span>Was this useful?</span>' + renderMessageActions({task_id:task.id,task_status:task.status,liked:task.liked}) + '</div>';
+  }
   root.innerHTML = markup;
   const result = $("motionit-result");
   if (task.download_available) {
@@ -487,10 +545,10 @@ function stopPolling() { if (pollTimer) clearTimeout(pollTimer); pollTimer = nul
 
 async function submitTask() {
   const prompt = $("motionit-input").value.trim();
-  if (!prompt) { setText("motionit-error", "Describe the video you want Motionit to produce."); return; }
+  if (!prompt) { setText("motionit-error", "Write a message for Motionit."); return; }
   if (!settings || !settings.configured) {
     $("motionit-settings").hidden = false;
-    setText("motionit-settings-message", "Connect Qwen cloud inference to start. Model inference is usage-billed.");
+    setText("motionit-settings-message", "The local Motionit model is not ready yet. Check model status and try again.");
     return;
   }
   if (taskIsActive()) {
@@ -503,18 +561,20 @@ async function submitTask() {
   currentPrompt = prompt;
   currentAttachments = attachments.map(x => x.file.name);
   activateChat(prompt);
-  $("motionit-messages").innerHTML = '<article class="mi-chat-message mi-chat-user"><div class="mi-chat-avatar">YOU</div><div class="mi-chat-message-body"><div class="mi-chat-author">You</div><p>' + esc(prompt) + '</p></div></article><div class="mi-chat-live"><span class="mi-thinking-dot" aria-hidden="true"></span><span>Motionit is receiving your brief</span><i></i><i></i><i></i></div>';
+  $("motionit-messages").innerHTML = '<article class="mi-chat-message mi-chat-user"><div class="mi-chat-avatar">YOU</div><div class="mi-chat-message-body"><div class="mi-chat-author">You</div><p>' + esc(prompt) + '</p></div></article><details class="mi-chat-thinking" open><summary><span class="mi-thinking-spinner"></span><strong>Thinking</strong><span class="mi-thinking-caption">Understanding your request</span></summary><div class="mi-chat-thinking-body">Motionit is checking whether you need a conversational answer or a video production task.</div></details>';
   const body = new FormData();
   body.append("prompt", prompt);
   body.append("enabled_skills", JSON.stringify(selectedSkillIds()));
+  if (currentConversationId) body.append("conversation_id", currentConversationId);
   attachments.forEach(item => body.append("files", item.file, item.file.name));
   try {
     const result = await callApi("/api/motionit/tasks", { method:"POST", body });
+    currentConversationId = result.conversation_id || currentConversationId;
     $("motionit-input").value = "";
     clearAttachments();
     const task = await callApi("/api/motionit/tasks/" + encodeURIComponent(result.task_id));
     renderTask(task);
-    await loadHistory();
+    await loadHistory(); await loadConversations();
   } catch (error) {
     setText("motionit-error", error.message);
     const root = $("motionit-messages");
@@ -625,17 +685,106 @@ async function loadHistory() {
     ).join("") || '<div class="mi-empty">Your production history will appear here.</div>';
   } catch (error) { setText("motionit-error", error.message); }
 }
+async function loadConversations() {
+  const root=$("motionit-conversation-list");
+  if (!root) return;
+  try {
+    const data=await callApi("/api/motionit/conversations");
+    root.innerHTML=(data.conversations || []).map(item =>
+      '<button type="button" class="mi-conversation-link ' + (item.id===currentConversationId ? 'active' : '') +
+      '" data-action="open-conversation" data-id="' + esc(item.id) + '" data-task-id="' + esc(item.task_id) +
+      '"><span>' + esc(item.title || "New chat") + '</span><small>' +
+      new Date(Number(item.updated_at)*1000).toLocaleDateString() + '</small></button>'
+    ).join("") || '<div class="mi-conversation-empty">Your conversations will appear here.</div>';
+  } catch (_) { root.innerHTML='<div class="mi-conversation-empty">Conversation history is unavailable.</div>'; }
+}
+function buildChatSidebar() {
+  const sidebar=$("appSidebar");
+  const nav=sidebar && sidebar.querySelector(".mi-nav");
+  if (!nav) return;
+  const home=nav.querySelector('button[data-mi-tab="motionit"]');
+  if (home && !home.dataset.chatReady) {
+    home.dataset.chatReady="1";
+    home.id="motionit-sidebar-new-chat";
+    home.innerHTML='<i class="ph ph-square-pen"></i><span class="mi-nav-text">New chat</span>';
+    home.addEventListener("click",event=>{event.preventDefault();startNewChat();});
+  }
+  if (!$("motionit-conversation-history")) {
+    const block=document.createElement("section");
+    block.id="motionit-conversation-history";
+    block.className="mi-conversation-history";
+    block.innerHTML='<div class="mi-conversation-heading">Recents</div><div id="motionit-conversation-list"><div class="mi-conversation-empty">Loading conversations…</div></div>';
+    nav.after(block);
+  }
+}
+async function openConversation(conversationId,taskId) {
+  try {
+    const task=await callApi("/api/motionit/tasks/"+encodeURIComponent(taskId));
+    currentConversationId=conversationId || task.conversation_id || "";
+    setPane("motionit");
+    renderTask(task);
+    loadConversations();
+  } catch(error) { setText("motionit-error",error.message); }
+}
 async function openTask(id) {
   try {
     const task = await callApi("/api/motionit/tasks/" + encodeURIComponent(id));
+    currentConversationId = task.conversation_id || "";
     setPane("motionit"); renderTask(task);
   } catch (error) { setText("motionit-error", error.message); }
+}
+function startNewChat() {
+  stopPolling(); activeTask=null; currentConversationId=""; submittingTask=false;
+  currentPrompt=""; currentAttachments=[]; setSendButtonState(null);
+  const home=document.querySelector(".mi-home");
+  if(home) home.classList.remove("mi-chat-mode");
+  $("motionit-chat").hidden=true; $("motionit-messages").innerHTML="";
+  $("motionit-status-zone").innerHTML=""; $("motionit-result").hidden=true;
+  $("motionit-input").value="";
+  setPane("motionit"); loadConversations(); $("motionit-input").focus();
+}
+async function setTaskReaction(id,button) {
+  if(!id) return;
+  const liked=!button.classList.contains("is-active");
+  button.disabled=true;
+  try {
+    await callApi("/api/motionit/tasks/"+encodeURIComponent(id)+"/reaction",{
+      method:"POST",body:JSON.stringify({liked})
+    });
+    document.querySelectorAll('.mi-message-actions button[data-action="like"][data-id="'+CSS.escape(id)+'"]').forEach(node=>node.classList.toggle("is-active",liked));
+    if(activeTask && activeTask.id===id) activeTask.liked=liked;
+  } catch(error) { setText("motionit-error",error.message); }
+  finally { button.disabled=false; }
+}
+async function shareTask(id) {
+  const task=activeTask && activeTask.id===id ? activeTask : null;
+  const title=(task && task.plan && task.plan.title) || (task && task.project_title) || "Motionit";
+  const text=(task && task.answer_text) || (task && task.plan && task.plan.planning_summary) ||
+    (task && task.prompt) || "A result created with Motionit.";
+  const payload={title:"Motionit · "+title,text:String(text).slice(0,1800),url:window.location.href};
+  try {
+    if(navigator.share) await navigator.share(payload);
+    else if(navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(payload.title+"\n\n"+payload.text+"\n\n"+payload.url);
+      setText("motionit-error","Share text copied.");
+    } else setText("motionit-error","Sharing is not available in this browser.");
+  } catch(error) {
+    if(error && error.name!=="AbortError") setText("motionit-error","Unable to open the share sheet.");
+  }
 }
 function handleClick(event) {
   const button = event.target.closest("[data-action]");
   if (!button) return;
   const action = button.dataset.action, id = button.dataset.id;
-  if (action === "remove-file") {
+  if (action === "new-chat") {
+    startNewChat();
+  } else if (action === "open-conversation") {
+    openConversation(id,button.dataset.taskId);
+  } else if (action === "like") {
+    setTaskReaction(id,button);
+  } else if (action === "share") {
+    shareTask(id);
+  } else if (action === "remove-file") {
     const index = Number(button.dataset.index);
     if (attachments[index]) { URL.revokeObjectURL(attachments[index].url); attachments.splice(index,1); renderAttachments(); }
   } else if (action === "toggle-builtin") {
@@ -681,13 +830,10 @@ function init() {
     else submitTask();
   });
   $("motionit-settings-close").addEventListener("click", () => { $("motionit-settings").hidden = true; });
-  $("motionit-new-task").addEventListener("click", () => {
-    stopPolling(); activeTask = null; submittingTask = false; setSendButtonState(null); currentPrompt = ""; currentAttachments = [];
-    const home = document.querySelector(".mi-home"); if (home) home.classList.remove("mi-chat-mode");
-    $("motionit-chat").hidden = true; $("motionit-messages").innerHTML = "";
-    $("motionit-status-zone").innerHTML = ""; $("motionit-result").hidden = true;
-    $("motionit-input").focus();
-  });
+  $("motionit-new-task").addEventListener("click", startNewChat);
+  document.body.classList.add("motionit-claude-mode");
+  $("motionit-input").placeholder = "Message Motionit… Ask a question or describe a video to create or edit.";
+  $("motionit-input").setAttribute("aria-label","Message Motionit");
   $("motionit-add-skill").addEventListener("click", addSkill);
   document.querySelectorAll(".mi-nav button[data-mi-tab]").forEach(button => button.addEventListener("click", () => setPane(button.dataset.miTab)));
   $("motionit-save-key").addEventListener("click", saveModelKey);
