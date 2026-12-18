@@ -172,6 +172,7 @@ def _llm(owner, messages, json_mode=False, max_tokens=4500, tools=None, stream=F
                 except Exception: detail=""
                 raise RuntimeError(f"Local GGUF inference failed ({r.status_code}). {detail[:400]}")
             for line in r.iter_lines(decode_unicode=True):
+                if isinstance(line,bytes): line=line.decode("utf-8","replace")
                 if not line or not line.startswith("data:"): continue
                 packet=line[5:].strip()
                 if packet=="[DONE]": break
