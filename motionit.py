@@ -338,12 +338,12 @@ def _plan(owner,prompt,summary,previous,feedback,skills,on_update=None):
     def capture_user_facing_summary(chunk):
         if not on_update: return
         stream_buffer["value"]+=chunk
-        match=re.search(r'"planning_summary"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)',stream_buffer["value"],re.S)
+        match=re.search(r'"planning_summary"\s*:\s*"((?:\\.|[^"\\])*)',stream_buffer["value"],re.S)
         if not match: return
         raw=match.group(1)
-        safe=raw[:-1] if raw.endswith("\\\\") else raw
+        safe=raw[:-1] if raw.endswith("\\") else raw
         try: partial=json.loads('"'+safe+'"')
-        except Exception: partial=safe.replace("\\\\n","\\n").replace('\\\\"','"')
+        except Exception: partial=safe.replace("\\n","\n").replace('\\"','"')
         if len(partial)>=stream_buffer["last_sent"]+32:
             stream_buffer["last_sent"]=len(partial)
             on_update(partial)
