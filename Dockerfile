@@ -16,7 +16,7 @@ ENV PYTHONUNBUFFERED=1 \
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg ca-certificates curl gnupg fonts-inter libgomp1 espeak-ng libespeak-ng1 \
-    libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 \
+    libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxss1 \
     libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 \
     libpango-1.0-0 libcairo2 libatspi2.0-0 libgtk-3-0 libx11-xcb1 libxcb-dri3-0 \
     && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
@@ -62,51 +62,6 @@ RUN pip install --no-cache-dir \
     "stripe>=8" \
     "cryptography>=42,<46" \
     "kokoro-onnx>=0.3.8,<1"
-
-RUN mkdir -p /app/static/fonts \
-    && cp /usr/share/fonts/opentype/inter/Inter-Regular.otf /app/static/fonts/inter-regular.otf \
-    && cp /usr/share/fonts/opentype/inter/Inter-Medium.otf /app/static/fonts/inter-medium.otf \
-    && cp /usr/share/fonts/opentype/inter/Inter-SemiBold.otf /app/static/fonts/inter-semibold.otf \
-    && cp /usr/share/fonts/opentype/inter/Inter-Bold.otf /app/static/fonts/inter-bold.otf
-
-FROM public.ecr.aws/docker/library/python:3.11-slim
-
-ENV PYTHONUNBUFFERED=1 \
-    PORT=8000 \
-    WHISPER_MODEL=small \
-    WHISPER_DEVICE=cpu \
-    DATA_DIR=/data \
-    DATABASE_PATH=/data/video_hear.db \
-    JOBS_DIR=/data/jobs \
-    TMP_DIR=/data/tmp \
-    JOB_MAX_ATTEMPTS=3 \
-    ALLOW_DEMO_BILLING=false
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg ca-certificates curl fonts-inter libgomp1 \
-    && rm -rf /var/lib/apt/lists/*
-
-WORKDIR /app
-RUN mkdir -p /app/models
-
-RUN pip install --no-cache-dir \
-    "fastapi>=0.115,<1" \
-    "uvicorn[standard]>=0.30,<1" \
-    "fastmcp>=2.0,<3" \
-    "faster-whisper>=1.0" \
-    "yt-dlp[default]==2026.12.06" \
-    "python-multipart>=0.0.9" \
-    "pydantic>=2.6,<3" \
-    "requests>=2.31" \
-    "numpy>=1.26,<2" \
-    "opencv-python-headless>=4.10,<5" \
-    "onnxruntime==1.20.1" \
-    "librosa>=0.10" \
-    "soundfile>=0.12" \
-    "openai>=1.30" \
-    "PyJWT>=2.8" \
-    "bcrypt>=4.1" \
-    "stripe>=8"
 
 RUN mkdir -p /app/static/fonts \
     && cp /usr/share/fonts/opentype/inter/Inter-Regular.otf /app/static/fonts/inter-regular.otf \
@@ -2744,7 +2699,7 @@ if __name__ == "__main__":
     uvicorn.run("server:app", host="0.0.0.0", port=int(os.getenv("PORT", "8000")), workers=1)
 SERVER_PY_EOF
 
-RUN python -m py_compile /app/server.py
+RUN python -m py_compile /app/server.py /app/motionit.py
 
 RUN cat > /app/static/index.html <<'INDEX_HTML_EOF'
 <!doctype html>
