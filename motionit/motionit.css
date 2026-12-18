@@ -1,3 +1,4 @@
+main.wrap{width:100%;max-width:none;margin:0;padding:0 0 30px}
 :root{--mi-bg:#070808;--mi-panel:#101313;--mi-border:rgba(255,255,255,.09);--mi-muted:#929b96;--mi-text:#f1f5f2;--mi-green:#74d99c}
 #dashboard{width:100%;max-width:none;margin:0;display:grid;grid-template-columns:248px minmax(0,1fr);min-height:calc(100vh - 70px);gap:0}
 #appSidebar{position:sticky;top:0;height:calc(100dvh - 70px);align-self:start;border-right:1px solid var(--mi-border);padding:22px 14px 18px;display:flex;flex-direction:column;background:rgba(9,12,11,.94);backdrop-filter:blur(24px);z-index:3}
@@ -33,7 +34,7 @@
 .mi-attachment-chip .mi-filetype{height:100%;display:flex;align-items:center;justify-content:center;color:#c6d3ca;font-size:10px;overflow:hidden;padding:5px}
 .mi-attachment-remove{position:absolute;right:-7px;top:-8px;width:21px;height:21px;min-height:21px;border:1px solid #39443d;border-radius:50%;background:#222a25;color:#fff;display:grid;place-items:center;font-size:13px;line-height:1;z-index:2;padding:0}
 .mi-attachment-remove:hover{background:#9a4545;border-color:#c66}
-.mi-prompt{width:100%;display:block;resize:vertical;min-height:100px;max-height:240px;border:0;outline:0;background:transparent;color:#f4f7f5;font:400 15px/1.6 inherit;padding:7px 6px 10px}
+.mi-prompt{width:100%;display:block;resize:vertical;min-height:100px;max-height:240px;border:0;outline:0;background:transparent;color:#f4f7f5;font-family:inherit;font-size:15px;line-height:1.6;padding:7px 6px 10px}
 .mi-prompt::placeholder{color:#77817b}.mi-composer-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 0 0}
 .mi-composer-tools{display:flex;gap:7px;align-items:center}
 .mi-icon-btn{width:38px;height:38px;min-height:38px;border:1px solid var(--mi-border);border-radius:12px;background:rgba(255,255,255,.04);color:#b8c4bb;display:grid;place-items:center;font-size:18px}
