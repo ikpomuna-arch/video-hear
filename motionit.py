@@ -717,7 +717,7 @@ def _production_worker(tid):
         for qc_round in range(2):
             _push(tid,"stage","Reviewing the cut","Motionit is inspecting sampled frames from the actual render against the approved storyboard.","quality_check",88+qc_round*4)
             try:
-                review=_review_render(owner,tid,out,plan)
+                review=_review_render(owner,tid,render_candidate,plan)
             except Exception as review_error:
                 log.warning("Motionit visual review unavailable for %s: %s",tid,str(review_error)[:500])
                 review={"approved":False,"issues":["Automated visual review could not complete."],"revision_instructions":""}
