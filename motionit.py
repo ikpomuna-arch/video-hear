@@ -467,9 +467,12 @@ def _classify_intent(owner, prompt):
         intent=str(_json(result.get("content")).get("intent") or "chat").strip().lower()
         return "production" if intent in ("production","create","edit","video") else "chat"
     except Exception:
-        lower=str(prompt or "").lower()
-        verbs=r"\b(create|make|generate|produce|render|animate|edit|revise|modify|rework|remake|update)\b"
-        targets=r"\b(video|clip|reel|short|animation|animated|motion graphic|motion graphics|film|footage|intro|outro|video ad|promo video|cut)\b"
+        lower=str(prompt or "").strip().lower()
+        # Explanations and questions about video remain ordinary chat.
+        if re.match(r"^(how|what|why|when|where|who)\\b",lower) or re.match(r"^(explain|tell me how|can you explain)\\b",lower):
+            return "chat"
+        verbs=r"\\b(create|make|generate|produce|render|animate|edit|revise|modify|rework|remake|update)\\b"
+        targets=r"\\b(video|clip|reel|short|animation|animated|motion graphic|motion graphics|film|footage|intro|outro|video ad|promo video|cut)\\b"
         return "production" if re.search(verbs,lower) and re.search(targets,lower) else "chat"
 
 
