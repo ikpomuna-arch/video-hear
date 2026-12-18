@@ -318,8 +318,9 @@ function renderWaiting(task) {
     '<details class="mi-ai-disclosure" open><summary>' +
     (isThinking ? "Show thinking activity" : "Show planning activity") +
     ' <i class="ph ph-caret-down"></i></summary><div class="mi-ai-disclosure-body">';
-  if (streamEvent && isPlanning) {
-    html += '<div class="mi-ai-live-summary"><span class="mi-ai-live-label">Latest model-generated progress summary</span><p>' +
+  if (streamEvent) {
+    const streamLabel = isThinking ? "Live model-generated assessment summary" : "Latest model-generated planning summary";
+    html += '<div class="mi-ai-live-summary"><span class="mi-ai-live-label">' + streamLabel + '</span><p>' +
       esc(streamEvent.message || "") + '</p></div>';
   } else {
     html += '<div class="mi-ai-live-summary"><span class="mi-ai-live-label">Current activity</span><p>' +
