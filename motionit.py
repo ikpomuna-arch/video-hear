@@ -521,7 +521,7 @@ def _production_worker(tid):
     try:
         if not plan: raise RuntimeError("The approved plan is missing.")
         _update(tid,status="running")
-        _push(tid,"stage","Preparing approved production","The plan is approved. Reference media and production branches are being prepared.","asset_preparation",4)
+        _push(tid,"stage","Preparing approved production","The accepted plan is active. Reference media and production branches are being staged.","asset_preparation",4)
         c=db(); uploads=c.execute("SELECT * FROM motionit_attachments WHERE task_id=?",(tid,)).fetchall(); c.close()
         refs=[]
         for i,r in enumerate(uploads,1):
@@ -530,43 +530,55 @@ def _production_worker(tid):
                 name=re.sub(r"[^A-Za-z0-9._-]","-",r["filename"])[:90]
                 dest=assets/f"reference-{i:02d}-{name}"; shutil.copy2(src,dest)
                 refs.append({"filename":r["filename"],"path":"assets/"+dest.name,"mime":r["mime_type"]})
-        _push(tid,"submessage","Reference media staged",f"Prepared {len(refs)} uploaded reference file(s).","asset_preparation",12)
+        # Keep GSAP local and deterministic; the renderer does not depend on a public CDN.
+        gsap_source=Path("/app/motionit/node_modules/gsap/dist/gsap.min.js")
+        if not gsap_source.is_file(): raise RuntimeError("The local GSAP runtime is missing.")
+        shutil.copy2(gsap_source,assets/"gsap.min.js")
+        _push(tid,"submessage","Reference media staged",f"Prepared {len(refs)} uploaded image/video reference(s).","asset_preparation",12)
         _cancel_check(tid)
-        _push(tid,"stage","Running parallel production branches","HTML/GSAP authoring, local voice synthesis and original soundtrack composition are running as independent work streams.","parallel_production",18)
-        voice_script=plan.get("voiceover_script") or ""
-        music=plan.get("soundtrack_direction") or "Cinematic"
+        _push(tid,"stage","Running parallel production branches","Original soundtrack, optional narration and requested image assets are being produced in parallel.","parallel_production",18)
+        voice_script=str(plan.get("voiceover_script") or "")
+        music=str(plan.get("soundtrack_direction") or "Cinematic")
         ids=json.loads(t.get("enabled_skills_json") or "[]")
-        prompt={"approved_plan":plan,"brief":t["prompt"],"reference_assets":refs,"audio_assets":[],
-          "reference_analysis":t.get("attachment_summary"),
-          "instructions":"Write the complete HyperFrames HTML. Use provided assets where useful. Build premium scene layouts, animated typography, moving layers and finite GSAP timelines. No remote scripts, requests, or iframe. Use provided audio asset paths."}
         futures={}
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            futures["html"]=pool.submit(_author_html,owner,t,plan,folder,refs,[])
-            if voice_script and "kokoro-tts" in ids: futures["voice"]=pool.submit(_speak,assets/"voiceover.wav",voice_script)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+            if voice_script and "kokoro-tts" in ids:
+                futures["voice"]=pool.submit(_speak,assets/"voiceover.wav",voice_script)
+            # The soundtrack is original code-driven synthesis; it does not call a music API.
+            futures["music"]=pool.submit(_music,assets/"soundtrack.wav",music,plan["duration_seconds"],int(hashlib.sha256(tid.encode()).hexdigest()[:8],16))
             if "free-imagegen" in ids:
-                for i,a in enumerate(plan.get("assets") or []):
-                    if a.get("kind")=="image" and a.get("prompt"):
-                        futures[f"image{i}"]=pool.submit(_image,a["prompt"],assets/f"generated-{i+1:02d}.jpg",plan["width"],plan["height"])
-            if "motionit-music" in ids or True:
-                futures["music"]=pool.submit(_music,assets/"soundtrack.wav",music,plan["duration_seconds"],int(hashlib.sha256(tid.encode()).hexdigest()[:8],16))
-            for name,f in futures.items():
-                try: f.result()
+                for i,item in enumerate(plan.get("assets") or []):
+                    if item.get("kind")=="image" and item.get("prompt"):
+                        futures[f"image{i}"]=pool.submit(_image_mcp,item["prompt"],assets/f"generated-{i+1:02d}.png",plan["width"],plan["height"])
+            for name,future in futures.items():
+                try:
+                    future.result()
+                    if name.startswith("image"):
+                        path=assets/f"generated-{name[5:]} .png"
                 except Exception as exc:
-                    if name=="html": raise
-                    log.warning("Optional Motionit branch %s failed: %s",name,str(exc)[:300])
+                    log.warning("Motionit optional production branch %s failed: %s",name,str(exc)[:350])
                 _cancel_check(tid)
+        # Add generated image assets to the exact project paths passed to the creative coder.
+        for path in sorted(assets.glob("generated-*.png")):
+            refs.append({"filename":path.name,"path":"assets/"+path.name,"mime":"image/png","generated":True})
         audio=[]
         if (assets/"voiceover.wav").is_file(): audio.append("assets/voiceover.wav")
         if (assets/"soundtrack.wav").is_file(): audio.append("assets/soundtrack.wav")
-        code=futures["html"].result()
-        # If the user selected Kokoro narration, make the generated audio paths available to the composer.
+        _push(tid,"stage","Writing HTML and GSAP scenes","The creative coding branch is authoring the approved scenes, animation timelines and audio lanes.","html_gsap",42)
+        # HTML authoring starts after the independent asset branches, so every local asset path is known.
+        code=_author_html(owner,t,plan,folder,refs,audio)
+        _cancel_check(tid)
         code=_clean_html(code,plan,audio)
+        # Use the bundled local GSAP copy if the model attempted to add a CDN script.
+        code=re.sub(r'<script[^>]+src=["\\'][^"\\']*gsap[^"\\']*["\\'][^>]*></script>',
+                    '<script src="./assets/gsap.min.js"></script>',code,flags=re.I)
+        if not re.search(r'<script[^>]+src=["\\']\\./assets/gsap\\.min\\.js["\\']',code,re.I):
+            code=code.replace("</head>",'<script src="./assets/gsap.min.js"></script></head>',1)
         (folder/"index.html").write_text(code,encoding="utf-8")
         (folder/"hyperframes.json").write_text(json.dumps({"$schema":"https://hyperframes.heygen.com/schema/hyperframes.json","paths":{"assets":"assets","blocks":"compositions","components":"compositions/components"}},indent=2))
-        _push(tid,"stage","Writing HTML and GSAP scenes","The approved direction is now a deterministic HTML composition with seek-safe motion timelines.","html_gsap",50)
-        _push(tid,"submessage","Composition authored","Checking the scene document, timing contract and local media references.","html_gsap",56)
+        _push(tid,"submessage","Composition authored","The HTML, local GSAP runtime, media lanes and scene timings are assembled. Running structural checks before render.","html_gsap",56)
         _cancel_check(tid)
-        _push(tid,"stage","Rendering your video","HyperFrames is capturing the composition with headless Chromium and encoding the MP4.","rendering",62)
+        _push(tid,"stage","Rendering your video","HyperFrames is capturing the HTML composition with headless Chromium and encoding the MP4.","rendering",62)
         _render(tid,folder,out)
         _cancel_check(tid)
         _push(tid,"stage","Quality check and delivery","Checking the exported MP4 and preparing the download.","quality_check",97)
@@ -582,7 +594,6 @@ def _production_worker(tid):
         log.exception("Motionit production failed: %s",tid)
         _update(tid,status="failed",stage="failed",stage_title="Production failed",error=str(exc)[:1200],completed_at=time.time())
         _push(tid,"error","Production failed",str(exc)[:700],"failed",0)
-
 
 async def motionit_worker_loop():
     init_motionit_db()
