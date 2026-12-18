@@ -503,21 +503,24 @@ def _chat_worker(tid, task):
             final_message = str(response.get("content") or "")
             break
         messages.append({"role": "assistant", "content": response.get("content") or "", "tool_calls": calls})
-        for call in calls[:6]:
+        for call_index, call in enumerate(calls):
             _cancel_check(tid)
             function = call.get("function") or {}
             tool_name = str(function.get("name") or "MCP tool")[:80]
-            try:
-                raw_args = function.get("arguments") or "{}"
-                args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-                if not isinstance(args, dict):
-                    raise ValueError("Tool arguments must be a JSON object.")
-                _push(tid, "tool", "Using " + tool_name,
-                      "Calling the enabled MCP/skill tool selected for this request.",
-                      "chat_responding", 50 + round_index * 5)
-                result = _call_tool(owner, taskdir, ids, tool_name, args)
-            except Exception as exc:
-                result = {"ok": False, "error": str(exc)[:500]}
+            if call_index >= 6:
+                result = {"ok": False, "error": "Motionit reached its per-turn tool-call limit. Continue with the completed tool results."}
+            else:
+                try:
+                    raw_args = function.get("arguments") or "{}"
+                    args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                    if not isinstance(args, dict):
+                        raise ValueError("Tool arguments must be a JSON object.")
+                    _push(tid, "tool", "Using " + tool_name,
+                          "Calling the enabled MCP/skill tool selected for this request.",
+                          "chat_responding", 50 + round_index * 5)
+                    result = _call_tool(owner, taskdir, ids, tool_name, args)
+                except Exception as exc:
+                    result = {"ok": False, "error": str(exc)[:500]}
             _cancel_check(tid)
             if not isinstance(result, (dict, list, str, int, float, bool)) and result is not None:
                 result = str(result)
@@ -721,6 +724,7 @@ async def _refresh_skill_registry(owner, ids=None):
             continue
         token = _dec(row["auth_enc"])
         try:
+            _validate_endpoint(row["endpoint"])
             async with (Client(row["endpoint"], auth=token) if token else Client(row["endpoint"])) as client:
                 discovered = await client.list_tools()
             normalised = []
