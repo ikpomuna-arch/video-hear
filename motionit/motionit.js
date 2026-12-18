@@ -39,7 +39,7 @@ function renderAttachments() {
     let preview = "";
     if (item.file.type.startsWith("image/")) preview = '<img src="' + item.url + '" alt="">';
     else if (item.file.type.startsWith("video/")) preview = '<video src="' + item.url + '" muted playsinline></video>';
-    else preview = '<div class="mi-filetype">MEDIA</div>';
+    else preview = '<div class="mi-filetype">AUDIO</div>';
     return '<div class="mi-attachment-chip">' + preview +
       '<button class="mi-attachment-remove" type="button" data-action="remove-file" data-index="' + index +
       '" aria-label="Remove ' + esc(item.file.name) + '">×</button></div>';
@@ -53,8 +53,8 @@ function addAttachments(files) {
     return;
   }
   incoming.forEach(file => {
-    if (!file.type.startsWith("image/") && !file.type.startsWith("video/")) {
-      setText("motionit-error", "Only image and video attachments are accepted.");
+    if (!file.type.startsWith("image/") && !file.type.startsWith("video/") && !file.type.startsWith("audio/")) {
+      setText("motionit-error", "Attach image, video or audio files.");
       return;
     }
     attachments.push({ file, url: URL.createObjectURL(file) });
