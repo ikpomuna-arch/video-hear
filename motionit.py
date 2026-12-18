@@ -330,17 +330,17 @@ def _inspect(owner,prompt,blocks,metadata,on_update=None):
         "(a clear 2-4 sentence user-facing summary), creative_intent (one sentence), constraints "
         "(array of concise strings), and reference_observations (array of observable details). "
         "If no visual or audio references were supplied, say so and focus on the written brief. "
-        "Brief: "+prompt+"\\nFile metadata: "+json.dumps(metadata)})
+        "Brief: "+prompt+"\nFile metadata: "+json.dumps(metadata)})
     stream_buffer={"value":"","last_sent":0}
     def capture_user_facing_assessment(chunk):
         if not on_update: return
         stream_buffer["value"]+=chunk
-        match=re.search(r'"assessment"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)',stream_buffer["value"],re.S)
+        match=re.search(r'"assessment"\s*:\s*"((?:\\.|[^"\\])*)',stream_buffer["value"],re.S)
         if not match: return
         raw=match.group(1)
-        safe=raw[:-1] if raw.endswith("\\\\") else raw
+        safe=raw[:-1] if raw.endswith("\\") else raw
         try: partial=json.loads('"'+safe+'"')
-        except Exception: partial=safe.replace("\\\\n","\\n").replace('\\\\"','"')
+        except Exception: partial=safe.replace("\\n","\n").replace('\\"','"')
         if len(partial)>=stream_buffer["last_sent"]+24:
             stream_buffer["last_sent"]=len(partial)
             on_update(partial)
