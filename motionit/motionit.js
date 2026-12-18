@@ -276,6 +276,22 @@ function renderEventRows(events, limit = 20) {
       '</p></div><time>' + esc(stamp) + '</time></li>';
   }).join("") + '</ol>';
 }
+function renderAssessment(raw) {
+  if (!raw) return '<p>Motionit completed its initial assessment.</p>';
+  let data = null;
+  try { data = JSON.parse(raw); } catch (_) {}
+  if (!data || typeof data !== "object") return '<p>' + esc(raw) + '</p>';
+  const parts = [];
+  if (data.assessment) parts.push('<p class="mi-assessment-lead">' + esc(data.assessment) + '</p>');
+  if (data.creative_intent) parts.push('<div class="mi-assessment-block"><strong>Creative intent</strong><p>' + esc(data.creative_intent) + '</p></div>');
+  if (Array.isArray(data.constraints) && data.constraints.length) {
+    parts.push('<div class="mi-assessment-block"><strong>Brief constraints</strong><ul>' + data.constraints.slice(0,10).map(x => '<li>' + esc(x) + '</li>').join("") + '</ul></div>');
+  }
+  if (Array.isArray(data.reference_observations) && data.reference_observations.length) {
+    parts.push('<div class="mi-assessment-block"><strong>Reference observations</strong><ul>' + data.reference_observations.slice(0,12).map(x => '<li>' + esc(x) + '</li>').join("") + '</ul></div>');
+  }
+  return parts.join("") || '<p>' + esc(raw) + '</p>';
+}
 function renderWaiting(task) {
   const events = task.events || [];
   const isThinking = task.status === "thinking";
@@ -292,7 +308,7 @@ function renderWaiting(task) {
   if (isPlanning) {
     html += '<article class="mi-ai-stage mi-ai-stage-complete"><div class="mi-ai-stage-head"><span class="mi-ai-stage-index">01</span><div><span class="mi-ai-kicker">Completed assessment</span><h2>Thoughts</h2><p>Reference review and brief assessment are complete.</p></div><span class="mi-ai-stage-state">Complete <i class="ph ph-check-circle"></i></span></div>' +
       '<details class="mi-ai-disclosure"><summary>View the assessment summary <i class="ph ph-caret-down"></i></summary><div class="mi-ai-disclosure-body">' +
-      (thoughts ? '<p>' + esc(thoughts) + '</p>' : '<p>Motionit completed the initial assessment. No separate reference summary was returned.</p>') +
+      (thoughts ? renderAssessment(thoughts) : '<p>Motionit completed its initial assessment.</p>') +
       '</div></details></article>';
   }
   html += '<article class="mi-ai-stage mi-ai-stage-active"><div class="mi-ai-stage-head"><span class="mi-ai-stage-index">' +
