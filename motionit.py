@@ -261,15 +261,16 @@ def _cancel_check(tid):
     c=db(); r=c.execute("SELECT status,cancel_requested FROM motionit_tasks WHERE id=?",(tid,)).fetchone(); c.close()
     if not r or r["status"]=="cancelled" or r["cancel_requested"]: raise InterruptedError("Motionit task cancelled.")
 
-def _stream_update(tid,message):
+def _stream_update(tid,message,stage="planning",progress=60):
     message=str(message or "").strip()[:900]
     if not message: return
     c=db()
     row=c.execute("SELECT id FROM motionit_events WHERE task_id=? AND kind='stream' ORDER BY id DESC LIMIT 1",(tid,)).fetchone()
     if row:
-        c.execute("UPDATE motionit_events SET message=?,created_at=? WHERE id=?",(message,time.time(),row["id"]))
+        c.execute("UPDATE motionit_events SET message=?,stage=?,progress=?,created_at=? WHERE id=?",
+                  (message,stage,float(progress),time.time(),row["id"]))
     else:
-        _event(c,tid,"stream","Live creative brief",message,"planning",60)
+        _event(c,tid,"stream","Live creative assessment",message,stage,progress)
     c.commit(); c.close()
 
 
@@ -319,7 +320,7 @@ def _visual_context(tid):
     return blocks,metadata
 
 
-def _inspect(owner,prompt,blocks,metadata):
+def _inspect(owner,prompt,blocks,metadata,on_update=None):
     # Generate a concise, user-facing assessment. This is not private chain-of-thought.
     blocks.insert(0,{"type":"text","text":
         "Prepare a concise creative assessment for the user before writing the production plan. "
@@ -330,11 +331,27 @@ def _inspect(owner,prompt,blocks,metadata):
         "(array of concise strings), and reference_observations (array of observable details). "
         "If no visual or audio references were supplied, say so and focus on the written brief. "
         "Brief: "+prompt+"\\nFile metadata: "+json.dumps(metadata)})
+    stream_buffer={"value":"","last_sent":0}
+    def capture_user_facing_assessment(chunk):
+        if not on_update: return
+        stream_buffer["value"]+=chunk
+        match=re.search(r'"assessment"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)',stream_buffer["value"],re.S)
+        if not match: return
+        raw=match.group(1)
+        safe=raw[:-1] if raw.endswith("\\\\") else raw
+        try: partial=json.loads('"'+safe+'"')
+        except Exception: partial=safe.replace("\\\\n","\\n").replace('\\\\"','"')
+        if len(partial)>=stream_buffer["last_sent"]+24:
+            stream_buffer["last_sent"]=len(partial)
+            on_update(partial)
     message=_llm(owner,[{"role":"system","content":
         "You are Motionit's creative brief analyst. Produce a useful user-facing assessment, not hidden chain-of-thought. "
         "Use only supplied brief and observable reference evidence; never invent reference details."},
-        {"role":"user","content":blocks}],json_mode=True,max_tokens=1400)
-    return json.dumps(_json(message.get("content")),ensure_ascii=False)[:5000]
+        {"role":"user","content":blocks}],json_mode=True,max_tokens=1400,
+        stream=bool(on_update),on_chunk=capture_user_facing_assessment if on_update else None)
+    result=_json(message.get("content"))
+    if on_update and result.get("assessment"): on_update(str(result["assessment"]))
+    return json.dumps(result,ensure_ascii=False)[:5000]
 
 def _skills_for_plan(owner,ids):
     c=db(); rows=c.execute("SELECT id,name FROM motionit_skills WHERE owner_id=? AND enabled=1",(owner,)).fetchall(); c.close()
@@ -399,13 +416,13 @@ def _plan_worker(tid):
         _push(tid,"stage","Checking your attachments","Validating and inspecting each image or video before planning.","checking_attachments",4)
         _cancel_check(tid)
         blocks,meta=_visual_context(tid)
-        summary=_inspect(t["owner_id"],t["prompt"],blocks,meta)
+        _update(tid,status="thinking")
+        _push(tid,"status","Thinking","Assessing your brief, creative intent and supplied references.","thinking",18)
+        summary=_inspect(t["owner_id"],t["prompt"],blocks,meta,
+                         on_update=lambda update: _stream_update(tid,update,"thinking",28))
         _cancel_check(tid)
-        _update(tid,status="thinking",attachment_summary=summary)
-        _push(tid,"status","Thinking","Reviewing your creative brief and reference material.","thinking",18)
-        _cancel_check(tid)
-        _update(tid,status="planning")
-        _push(tid,"status","Thoughts","The references are checked. I’m shaping the scenes, motion language and production sequence.","planning",60)
+        _update(tid,status="planning",attachment_summary=summary)
+        _push(tid,"status","Thoughts","The creative assessment is complete. Motionit is now building the scene sequence, motion language and production plan.","planning",60)
         c=db(); row=c.execute("SELECT plan_json,feedback_json,revision,enabled_skills_json FROM motionit_tasks WHERE id=?",(tid,)).fetchone(); c.close()
         prev=json.loads(row["plan_json"]) if row["plan_json"] else None
         feedback=json.loads(row["feedback_json"] or "[]")
