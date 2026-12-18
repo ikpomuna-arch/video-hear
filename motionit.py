@@ -853,9 +853,6 @@ def register_motionit(app,mcp):
                 if mime.startswith("video/") and ext not in VIDEO_EXTS: raise HTTPException(415,f"{name}: unsupported video format.")
                 if mime in AUDIO_TYPES and ext not in AUDIO_EXTS:
                     ext=".mp3" if mime in ("audio/mpeg","audio/mp3") else (".wav" if "wav" in mime else (".m4a" if mime in ("audio/mp4","audio/x-m4a") else ".ogg"))
-                if mime in AUDIO_TYPES:
-                    check=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(dst)],capture_output=True,text=True,timeout=20)
-                    if check.returncode: dst.unlink(missing_ok=True); raise HTTPException(415,f"{name}: the audio file could not be read.")
                 dst=att/(uuid.uuid4().hex+ext); size=0
                 with dst.open("wb") as out:
                     while True:
@@ -869,6 +866,9 @@ def register_motionit(app,mcp):
                     sig=dst.read_bytes()[:16]
                     ok=sig.startswith(b"\xff\xd8\xff") or sig.startswith(b"\x89PNG") or sig[:6] in (b"GIF87a",b"GIF89a") or (sig[:4]==b"RIFF" and sig[8:12]==b"WEBP") or sig[4:12]==b"ftypavif"
                     if not ok: dst.unlink(missing_ok=True); raise HTTPException(415,f"{name}: the uploaded file is not a supported raster image.")
+                if mime in AUDIO_TYPES:
+                    check=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(dst)],capture_output=True,text=True,timeout=20)
+                    if check.returncode: dst.unlink(missing_ok=True); raise HTTPException(415,f"{name}: the audio file could not be read.")
                 accepted.append((uuid.uuid4().hex,name,mime,size,str(dst)))
             c=db()
             c.execute("INSERT INTO motionit_tasks(id,owner_id,prompt,status,enabled_skills_json,stage,stage_title,progress,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
