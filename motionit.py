@@ -489,12 +489,13 @@ def _fallback_html(plan,audio):
     w,h,d=plan["width"],plan["height"],plan["duration_seconds"]
     colors=["#10251d","#162d3c","#3c2a31","#222b45","#302b22","#18352f"]
     parts=[]; tweens=[]; cursor=0.0
+    scene_count = len(plan["scenes"])
     for i,s in enumerate(plan["scenes"]):
-        secs=max(1.5,float(s.get("duration_seconds") or d/max(1,len(plan["scenes"]))))
+        secs=max(1.5,float(s.get("duration_seconds") or d/max(1,scene_count)))
         start=cursor; cursor+=secs; title=html.escape(str(s.get("text") or s.get("title") or ""))
         desc=html.escape(str(s.get("visual") or s.get("motion") or "")[:160])
         bg=colors[i%len(colors)]; other=colors[(i+2)%len(colors)]
-        parts.append(f'<section id="sc{i}" class="clip scene" data-start="{start:.2f}" data-duration="{secs:.2f}" data-track-index="1" style="background:radial-gradient(ellipse at 78% 22%,{other},transparent 52%),linear-gradient(135deg,{bg},#060908)"><div class="eyebrow">MOTIONIT / {i+1:02d}</div><h1 class="title">{title}</h1><p class="subtitle">{desc}</p><div class="orb"></div><div class="rule"></div><div class="count">{i+1:02d} / {len(plan['scenes']):02d}</div></section>')
+        parts.append(f'<section id="sc{i}" class="clip scene" data-start="{start:.2f}" data-duration="{secs:.2f}" data-track-index="1" style="background:radial-gradient(ellipse at 78% 22%,{other},transparent 52%),linear-gradient(135deg,{bg},#060908)"><div class="eyebrow">MOTIONIT / {i+1:02d}</div><h1 class="title">{title}</h1><p class="subtitle">{desc}</p><div class="orb"></div><div class="rule"></div><div class="count">{i+1:02d} / {scene_count:02d}</div></section>')
         tweens += [f'tl.fromTo("#sc{i} .title",{{y:90,opacity:0,filter:"blur(16px)"}},{{y:0,opacity:1,filter:"blur(0px)",duration:.9,ease:"power4.out"}},{start+.18:.2f});',
                    f'tl.fromTo("#sc{i} .subtitle",{{y:30,opacity:0}},{{y:0,opacity:.85,duration:.7,ease:"power3.out"}},{start+.55:.2f});',
                    f'tl.fromTo("#sc{i} .orb",{{scale:.7,opacity:0,rotation:-20}},{{scale:1,opacity:.9,rotation:0,duration:1.4,ease:"power2.out"}},{start+.1:.2f});',
