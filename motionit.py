@@ -339,8 +339,17 @@ def _plan_worker(tid):
         p=_plan(t["owner_id"],t["prompt"],summary,prev,feedback,_skills_for_plan(t["owner_id"],skillids))
         _cancel_check(tid)
         c=db()
-        c.execute("UPDATE motionit_tasks SET status='awaiting_approval',plan_json=?,revision=revision+1,stage='awaiting_approval',stage_title='Production plan ready',progress=100,error=NULL,updated_at=? WHERE id=?",(json.dumps(p,ensure_ascii=False),time.time(),tid))
-        _event(c,tid,"plan","Production plan ready",p["planning_summary"],"awaiting_approval",100)
+        parent=c.execute("SELECT parent_task_id FROM motionit_tasks WHERE id=?",(tid,)).fetchone()
+        is_edit=bool(parent and parent["parent_task_id"])
+        next_status="queued" if is_edit else "awaiting_approval"
+        next_stage="queued" if is_edit else "awaiting_approval"
+        next_title="Applying your edit" if is_edit else "Production plan ready"
+        next_progress=0 if is_edit else 100
+        c.execute("UPDATE motionit_tasks SET status=?,plan_json=?,revision=revision+1,stage=?,stage_title=?,progress=?,approved_at=CASE WHEN ? THEN ? ELSE approved_at END,error=NULL,updated_at=? WHERE id=?",
+                  (next_status,json.dumps(p,ensure_ascii=False),next_stage,next_title,next_progress,1 if is_edit else 0,time.time(),time.time(),tid))
+        _event(c,tid,"approval" if is_edit else "plan",("Edit accepted" if is_edit else "Production plan ready"),
+               ("Your requested change is approved. Motionit is building the next version." if is_edit else p["planning_summary"]),
+               next_stage,next_progress)
         c.commit(); c.close()
     except InterruptedError:
         _update(tid,status="cancelled",stage="cancelled",stage_title="Task cancelled",cancel_requested=0,completed_at=time.time())
