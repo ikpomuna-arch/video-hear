@@ -294,9 +294,40 @@ function renderTask(task) {
   const result = $("motionit-result");
   if (task.status === "completed" && task.download_available) {
     result.hidden = false;
-    result.innerHTML = '<video controls playsinline preload="metadata" src="' + esc(task.download_url) + '"></video><div class="mi-result-actions"><span class="small">MP4 · ' +
-      esc(task.output_name || "motionit.mp4") + '</span><a class="mi-approve" href="' + esc(task.download_url) +
-      '" download="motionit.mp4" style="text-decoration:none">Download video</a></div>';
+    let cursor = 0;
+    const sceneTimeline = ((task.plan && task.plan.scenes) || []).map((scene, index) => {
+      const start = cursor;
+      const duration = Math.max(0.5, Number(scene.duration_seconds || 3));
+      cursor += duration;
+      return '<button class="mi-timeline-scene" type="button" data-action="seek" data-seek="' + start +
+        '" title="' + esc(scene.title || ("Scene " + (index + 1))) + '"><span>' + String(index + 1).padStart(2,"0") +
+        '</span><b>' + esc(scene.title || ("Scene " + (index + 1))) + '</b></button>';
+    }).join("");
+    result.innerHTML = '<div class="mi-editor-top"><span>EDITABLE CUT</span><span>' +
+      esc((task.plan && task.plan.aspect_ratio) || "16:9") + ' · ' +
+      Number((task.plan && task.plan.duration_seconds) || 0) + 's</span></div>' +
+      '<video id="motionit-preview" controls playsinline preload="metadata" src="' + esc(task.download_url) + '"></video>' +
+      '<div class="mi-editor-controls"><span class="small">Timeline</span><input id="motionit-scrub" type="range" min="0" max="1000" value="0" aria-label="Scrub video timeline">' +
+      '<span id="motionit-timecode" class="small">00:00</span></div>' +
+      '<div class="mi-timeline-lanes"><div class="mi-lane-label">SCENES</div><div class="mi-timeline-track">' +
+      (sceneTimeline || '<span class="small">Scene timing unavailable</span>') + '</div></div>' +
+      '<div class="mi-result-actions"><span class="small">MP4 · ' + esc(task.output_name || "motionit.mp4") +
+      '</span><div class="mi-export-actions"><a class="mi-approve" href="' + esc(task.download_url) +
+      '" download="motionit.mp4">Export MP4</a><a class="mi-export-project" href="/api/motionit/tasks/' +
+      esc(task.id) + '/project">Editable project</a></div></div>' +
+      '<div class="mi-edit-dock"><div><strong>Keep editing with Motionit</strong><span>Describe a change. Motionit will create a new editable version while preserving this cut.</span></div>' +
+      '<textarea id="motionit-edit-input" maxlength="4000" placeholder="Make the opening faster, change the typography, replace the music…"></textarea>' +
+      '<button type="button" class="mi-approve" data-action="edit" data-id="' + esc(task.id) + '">Apply edit</button></div>';
+    const video = $("motionit-preview"), scrub = $("motionit-scrub"), timecode = $("motionit-timecode");
+    if (video && scrub) {
+      const updateScrub = () => {
+        if (video.duration) scrub.value = String(Math.round(video.currentTime / video.duration * 1000));
+        if (timecode) timecode.textContent = new Date((video.currentTime || 0) * 1000).toISOString().slice(14,19);
+      };
+      scrub.addEventListener("input", () => { if (video.duration) video.currentTime = Number(scrub.value) / 1000 * video.duration; });
+      video.addEventListener("timeupdate", updateScrub);
+      video.addEventListener("loadedmetadata", updateScrub);
+    }
   } else { result.hidden = true; result.innerHTML = ""; }
   if (task.status !== "failed" && task.status !== "cancelled") setText("motionit-error", "");
   if (["completed","cancelled","failed"].includes(task.status)) stopPolling();
@@ -367,6 +398,22 @@ async function cancelTask(id) {
     stopPolling(); await pollOnce(id);
   } catch (error) { setText("motionit-error", error.message); }
 }
+async function editTask(id) {
+  const input = $("motionit-edit-input");
+  const message = input ? input.value.trim() : "";
+  if (!message) { setText("motionit-error", "Describe the change you want Motionit to make."); return; }
+  const button = document.querySelector('[data-action="edit"][data-id="' + id + '"]');
+  if (button) { button.disabled = true; button.textContent = "Working…"; }
+  try {
+    const result = await callApi("/api/motionit/tasks/" + encodeURIComponent(id) + "/edit", {
+      method:"POST", body:JSON.stringify({ message })
+    });
+    stopPolling();
+    const task = await callApi("/api/motionit/tasks/" + encodeURIComponent(result.task_id));
+    renderTask(task);
+    await loadHistory();
+  } catch (error) { setText("motionit-error", error.message); if (button) { button.disabled = false; button.textContent = "Apply edit"; } }
+}
 async function loadHistory() {
   try {
     const data = await callApi("/api/motionit/tasks");
@@ -409,6 +456,11 @@ function handleClick(event) {
     cancelTask(id);
   } else if (action === "open-task") {
     openTask(id);
+  } else if (action === "edit") {
+    editTask(id);
+  } else if (action === "seek") {
+    const video = $("motionit-preview");
+    if (video) video.currentTime = Math.max(0, Number(button.dataset.seek || 0));
   }
 }
 function init() {
