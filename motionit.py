@@ -905,7 +905,7 @@ def _render(tid,project,out):
 
 
 def _review_render(owner,tid,video_path,plan):
-    """Inspect sampled rendered frames with the local vision model; return actionable QC, not a fake progress state."""
+    """Inspect sampled rendered frames with Agnes AI vision; return actionable QC, not a fake progress state."""
     probe=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(video_path)],capture_output=True,text=True,timeout=25,check=True)
     duration=max(1.0,float(probe.stdout.strip() or 1))
     points=sorted(set([min(.8,duration*.12),duration*.38,duration*.68,max(.2,duration-.65)]))
