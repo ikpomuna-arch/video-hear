@@ -494,13 +494,15 @@ def _chat_worker(tid, task):
     messages = [{"role": "system", "content": system}] + chat_messages
     taskdir = ROOT / tid
     (taskdir / "assets").mkdir(parents=True, exist_ok=True)
-    final_message = None
     for round_index in range(6):
         _cancel_check(tid)
-        response = _llm(owner, messages, json_mode=True, max_tokens=3200, tools=tools or None)
+        # Keep tool-selection requests in standard Chat Completions format. Agnes documents
+        # function calling separately from JSON-mode final formatting.
+        response = _llm(owner, messages, max_tokens=3200, tools=tools or None)
         calls = response.get("tool_calls") or []
         if not calls:
-            final_message = str(response.get("content") or "")
+            if response.get("content"):
+                messages.append({"role": "assistant", "content": str(response.get("content"))})
             break
         messages.append({"role": "assistant", "content": response.get("content") or "", "tool_calls": calls})
         for call_index, call in enumerate(calls):
@@ -526,9 +528,13 @@ def _chat_worker(tid, task):
                 result = str(result)
             messages.append({"role": "tool", "tool_call_id": call.get("id"),
                              "content": json.dumps(result, ensure_ascii=False, default=str)[:12000]})
-    if final_message is None:
-        response = _llm(owner, messages, json_mode=True, max_tokens=3200)
-        final_message = str(response.get("content") or "")
+    messages.append({"role": "user", "content":
+        "Now provide the finished response as one valid JSON object with exactly two string keys: "
+        "thoughts (one short user-facing approach/status sentence, not the answer or hidden reasoning) and "
+        "answer (the complete answer; do not repeat the thoughts sentence). Include the actual results of all tools. "
+        "Do not output markdown fences."})
+    response = _llm(owner, messages, json_mode=True, max_tokens=3200)
+    final_message = str(response.get("content") or "")
     try:
         structured = _json(final_message)
     except Exception:
