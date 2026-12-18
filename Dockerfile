@@ -2855,7 +2855,7 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
     <div class="eyebrow">Workspace</div><h1 style="font-size:clamp(30px,5vw,46px);margin:8px 0">Your Video Hear</h1>
     <div class="row mobilecol"><div class="grow muted" id="userLine"></div><button class="btn" onclick="logout()">Log out</button></div>
   </div>
-  <div class="grid" id="usageCards">
+  <div class="grid hidden" id="usageCards">
     <div class="stat"><span class="small">Monthly jobs used</span><strong id="usageCount">—</strong><div class="bar"><i id="usageBar"></i></div><div class="small" id="usageHint">Loading quota…</div></div>
     <div class="stat"><span class="small">Current plan</span><strong id="planName">—</strong><div class="small" id="planLimits">Loading limits…</div></div>
   </div>
@@ -2961,11 +2961,10 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
   </section>
 </div>
 
-<footer class="wrap">Video Hear · Durable transcription jobs · REST API · Model Context Protocol</footer>
+<footer class="wrap">Motionit · AI motion production · HTML · GSAP · HyperFrames · Video Hear tools</footer>
 
 <script>
-let token=localStorage.getItem('vh_token')||'',currentUser=null,authMode='signup',activeTab='transcribe',pollTimer=null,lastJobs=[],transcriptReturnFocus=null;
-let watermarkPollTimer=null,watermarkPreviewObjectUrl=null,watermarkRemaining=0;
+let token=localStorage.getItem('vh_token')||'',currentUser=null,authMode='signup',activeTab='motionit',pollTimer=null,lastJobs=[],transcriptReturnFocus=null;
 const $=id=>document.getElementById(id);
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function notify(id,msg,cls=''){const el=$(id);if(el){el.textContent=msg;el.className='small '+cls;}}
@@ -2974,9 +2973,9 @@ function showAuth(mode){authMode=mode;$('authHeading').textContent=mode==='signu
 function hideAuth(){$('authModal').classList.add('hidden');}
 function toggleAuthMode(){showAuth(authMode==='signup'?'login':'signup');}
 async function submitAuth(){const email=$('authEmail').value.trim(),password=$('authPassword').value,name=$('authName').value.trim();try{const path=authMode==='signup'?'/api/auth/signup':'/api/auth/login';const data=await api(path,{method:'POST',body:JSON.stringify({email,password,name})});token=data.token;localStorage.setItem('vh_token',token);hideAuth();await loadWorkspace();}catch(e){notify('authMessage',e.message,'error');}}
-async function logout(){try{await api('/api/auth/logout',{method:'POST'});}catch(e){}localStorage.removeItem('vh_token');token='';currentUser=null;if(pollTimer)clearInterval(pollTimer);if(watermarkPollTimer)clearInterval(watermarkPollTimer);$('dashboard').classList.add('hidden');$('landing').classList.remove('hidden');$('topActions').classList.remove('hidden');}
-async function loadWorkspace(){try{const me=await api('/api/auth/me');currentUser=me.user;$('landing').classList.add('hidden');$('dashboard').classList.remove('hidden');$('topActions').classList.add('hidden');$('userLine').textContent='Signed in as '+currentUser.email;$('accountEmail').value=currentUser.email;$('endpointInfo').textContent=`REST base: ${location.origin}/v1\nMCP endpoint: ${location.origin}/mcp/\nAuthentication: X-API-Key: vh_live_… or Authorization: Bearer vh_live_…\nSubmit: POST /v1/jobs  { "url": "https://…" }\nPoll: GET /v1/jobs/{job_id}\nLong poll: GET /v1/jobs/{job_id}/wait?after_progress=…&timeout=20\nUsage: GET /v1/usage`;await Promise.all([loadUsage(),loadJobs(),loadKeys(),loadBillingProviders(),loadWatermarkUsage(),loadWatermarkJobs()]);if(pollTimer)clearInterval(pollTimer);pollTimer=setInterval(()=>{if(token)refreshActiveJobs();},2800);checkPaystackReturn();}catch(e){token='';localStorage.removeItem('vh_token');$('landing').classList.remove('hidden');$('dashboard').classList.add('hidden');$('topActions').classList.remove('hidden');}}
-function switchTab(name){activeTab=name;document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));['transcribe','watermark','images','jobs','account','developer','billing'].forEach(n=>$('tab-'+n).classList.toggle('hidden',n!==name));if(name==='jobs')loadJobs();if(name==='watermark'){loadWatermarkUsage();loadWatermarkJobs();}if(name==='images')loadRecentImages();}
+async function logout(){try{await api('/api/auth/logout',{method:'POST'});}catch(e){}localStorage.removeItem('vh_token');token='';currentUser=null;if(pollTimer)clearInterval(pollTimer);$('dashboard').classList.remove('hidden');$('landing').classList.add('hidden');$('topActions').classList.remove('hidden');$('userLine').textContent='Guest workspace · Sign in to sync across devices';$('usageCards').classList.add('hidden');switchTab('motionit');}
+async function loadWorkspace(){try{const me=await api('/api/auth/me');currentUser=me.user;$('landing').classList.add('hidden');$('dashboard').classList.remove('hidden');$('topActions').classList.add('hidden');$('userLine').textContent='Signed in as '+currentUser.email;$('usageCards').classList.remove('hidden');$('accountEmail').value=currentUser.email;$('endpointInfo').textContent='REST base: '+location.origin+'/v1\nMCP endpoint: '+location.origin+'/mcp/\nAuthentication: X-API-Key: vh_live_… or Authorization: Bearer vh_live_…\nSubmit: POST /v1/jobs\nPoll: GET /v1/jobs/{job_id}\nUsage: GET /v1/usage';await Promise.all([loadUsage(),loadJobs(),loadKeys(),loadBillingProviders()]);if(pollTimer)clearInterval(pollTimer);pollTimer=setInterval(()=>{if(token)refreshActiveJobs();},2800);switchTab('motionit');checkPaystackReturn();}catch(e){token='';localStorage.removeItem('vh_token');$('landing').classList.add('hidden');$('dashboard').classList.remove('hidden');$('topActions').classList.remove('hidden');$('userLine').textContent='Guest workspace · Sign in to sync across devices';$('usageCards').classList.add('hidden');switchTab('motionit');}}
+function switchTab(name){if(!token&&name!=='motionit'){showAuth('login');return;}activeTab=name;document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));['motionit','transcribe','images','jobs','account','developer','billing'].forEach(n=>{const el=$('tab-'+n);if(el)el.classList.toggle('hidden',n!==name);});document.querySelectorAll('.mi-nav button[data-mi-tab]').forEach(btn=>btn.classList.toggle('active',btn.dataset.miTab===name));if(name==='jobs')loadJobs();if(name==='images')loadRecentImages();}
 function applyBillingPrices(data){
   const currency=data.currency;
   const prices=data.prices||{};
@@ -3054,99 +3053,6 @@ async function deleteImage(imageId){
  }catch(e){notify('imageMessage','Delete failed: '+e.message,'error');}
 }
 
-async function loadWatermarkUsage(){
-  try{
-    const data=await api('/api/watermark/usage');
-    $('watermarkUsageCount').textContent=data.used+' / '+data.limit;
-    watermarkRemaining=Number(data.remaining||0);
-    $('watermarkUsageHint').textContent=data.plan==='free'?'Free · resets '+data.reset_label:data.plan.toUpperCase()+' · '+data.period;
-    updateWatermarkSubmitState();
-  }catch(e){$('watermarkUsageHint').textContent=e.message;}
-}
-function loadWatermarkPreview(){
-  const file=$('watermarkFile').files[0],video=$('watermarkPreview');
-  if(watermarkPreviewObjectUrl)URL.revokeObjectURL(watermarkPreviewObjectUrl);
-  if(!file){
-    video.removeAttribute('src');
-    $('watermarkPreviewPanel').classList.add('hidden');
-    updateWatermarkSubmitState();
-    return;
-  }
-  watermarkPreviewObjectUrl=URL.createObjectURL(file);
-  video.src=watermarkPreviewObjectUrl;
-  $('watermarkPreviewPanel').classList.remove('hidden');
-  video.onloadedmetadata=()=>{video.style.aspectRatio=video.videoWidth+' / '+video.videoHeight;};
-  video.onerror=()=>notify('watermarkMessage','This browser cannot preview the selected format. The server may still be able to process it.','error');
-  updateWatermarkSubmitState();
-}
-function updateWatermarkSubmitState(){
-  const file=$('watermarkFile')&&$('watermarkFile').files[0];
-  const agreed=$('watermarkRights')&&$('watermarkRights').checked;
-  const valid=!!(file&&agreed&&watermarkRemaining>0);
-  if($('watermarkSubmit'))$('watermarkSubmit').disabled=!valid;
-}
-async function loadWatermarkJobs(){
-  try{
-    const data=await api('/api/watermark/jobs');
-    const jobs=data.jobs||[];
-    $('watermarkJobsList').innerHTML=jobs.length?jobs.map(j=>{
-      const id=esc(j.job_id),name=esc(j.filename||'Video');
-      const state=esc(j.status)+' · '+Number(j.progress||0).toFixed(0)+'%';
-      let controls='';
-      if(j.status==='completed'&&j.download_available)controls+='<button class="btn primary" type="button" onclick="downloadWatermarkJob(\''+id+'\')">Download cleaned video</button>';
-      if(['queued','processing','uploading'].includes(j.status))controls+='<button class="btn danger" type="button" onclick="cancelWatermarkJob(\''+id+'\')">Cancel</button>';
-      if(['completed','failed','cancelled','expired'].includes(j.status))controls+='<button class="btn" type="button" onclick="deleteWatermarkJob(\''+id+'\')">Delete</button>';
-      return '<div class="job" style="margin:10px 0"><div class="jobhead"><div class="grow"><b>'+name+'</b><div class="small">'+esc(j.progress_message||'')+'</div></div><span class="pill status">'+state+'</span></div>'+(j.error?'<p class="small error">'+esc(j.error)+'</p>':'')+'<div class="row job-actions">'+controls+'</div></div>';
-    }).join(''):'<p class="small muted">No watermark removals yet.</p>';
-    const active=jobs.some(j=>['uploading','queued','processing'].includes(j.status));
-    if(active&&!watermarkPollTimer)watermarkPollTimer=setInterval(()=>{loadWatermarkJobs();loadWatermarkUsage();},2500);
-    if(!active&&watermarkPollTimer){clearInterval(watermarkPollTimer);watermarkPollTimer=null;}
-  }catch(e){$('watermarkJobsList').textContent=e.message;}
-}
-async function downloadWatermarkJob(id){
-  try{
-    const data=await api('/api/watermark/jobs/'+encodeURIComponent(id)+'/download-access');
-    const link=document.createElement('a');link.href=data.download_url;link.download='watermark_removed.mp4';
-    document.body.appendChild(link);link.click();link.remove();
-  }catch(e){notify('watermarkMessage',e.message,'error');}
-}
-async function cancelWatermarkJob(id){
-  try{await api('/api/watermark/jobs/'+encodeURIComponent(id)+'/cancel',{method:'POST'});await loadWatermarkJobs();}
-  catch(e){notify('watermarkMessage',e.message,'error');}
-}
-async function deleteWatermarkJob(id){
-  if(!confirm('Delete this watermark-removal result and its stored video?'))return;
-  try{await api('/api/watermark/jobs/'+encodeURIComponent(id),{method:'DELETE'});await loadWatermarkJobs();await loadWatermarkUsage();}
-  catch(e){notify('watermarkMessage',e.message,'error');}
-}
-async function pollWatermarkJob(id){
-  const check=async()=>{
-    try{
-      const job=await api('/api/watermark/jobs/'+encodeURIComponent(id));
-      notify('watermarkMessage',job.progress_message+' · '+Number(job.progress||0).toFixed(0)+'%');
-      await loadWatermarkJobs();await loadWatermarkUsage();
-      if(job.status==='completed')notify('watermarkMessage','Watermark removal completed. Download your cleaned MP4 below.','success');
-      else if(job.status==='failed')notify('watermarkMessage',job.error||'Watermark removal failed.','error');
-    }catch(e){notify('watermarkMessage',e.message,'error');}
-  };
-  await check();
-  if(!watermarkPollTimer)watermarkPollTimer=setInterval(()=>{loadWatermarkJobs();loadWatermarkUsage();},2500);
-}
-async function submitWatermarkRemoval(){
-  const file=$('watermarkFile').files[0];
-  if(!file)return notify('watermarkMessage','Choose a video first.','error');
-  if(!$('watermarkRights').checked)return notify('watermarkMessage','Confirm that you own or are authorised to edit this video.','error');
-  const body=new FormData();body.append('file',file);
-  body.append('rights_confirmed','true');
-  const button=$('watermarkSubmit');button.disabled=true;button.textContent='Uploading video…';
-  notify('watermarkMessage','Uploading video. Automatic watermark detection will run on the server…');
-  try{
-    const data=await api('/api/watermark/remove',{method:'POST',body});
-    notify('watermarkMessage','Upload complete. Watermark removal is queued.','success');
-    await loadWatermarkUsage();await loadWatermarkJobs();button.textContent='Remove watermarks';updateWatermarkSubmitState();
-    pollWatermarkJob(data.job_id);
-  }catch(e){notify('watermarkMessage',e.message,'error');button.textContent='Remove watermarks';updateWatermarkSubmitState();}
-}
 async function startFromLanding(){const url=$('landingUrl').value.trim();if(!url)return notify('landingMessage','Paste a supported public media URL first.','error');if(!token){showAuth('signup');$('authMessage').textContent='Create an account to submit this job. Your task will continue on the server.';return;}await loadWorkspace();$('videoUrl').value=url;switchTab('transcribe');await submitUrl();}
 async function startUploadFromLanding(){const file=$('landingFile').files[0];if(!file)return notify('landingMessage','Choose a video or audio file first.','error');if(!token){showAuth('signup');$('authMessage').textContent='Create an account to upload and transcribe this file. Your selected file will remain on this page while you sign in.';return;}await loadWorkspace();switchTab('transcribe');await submitUpload(file);}
 async function submitUrl(){const url=$('videoUrl').value.trim();if(!url)return notify('submitMessage','Paste a URL first.','error');$('submitMessage').textContent='Submitting job…';try{const data=await api('/api/transcribe/url',{method:'POST',body:JSON.stringify({url})});notify('submitMessage',`Accepted · Job ID ${data.job_id}. You can close this page; the server will keep processing.`,'success');switchTab('jobs');await loadJobs();await loadUsage();}catch(e){notify('submitMessage',e.message,'error');}}
@@ -3236,6 +3142,7 @@ async function cancelPlan(){if(!confirm('Request cancellation of subscription re
 async function checkPaystackReturn(){const params=new URLSearchParams(location.search);try{if(params.get('billing')==='paystack'&&params.get('reference')){const data=await api('/api/billing/verify/paystack/'+encodeURIComponent(params.get('reference')),{method:'POST'});notify('billingMessage',`Payment verified. ${data.plan.toUpperCase()} is active.`,'success');history.replaceState({},'',location.pathname);await loadUsage();}else if(params.get('billing')==='success'&&params.get('session_id')){const data=await api('/api/billing/verify/stripe/'+encodeURIComponent(params.get('session_id')),{method:'POST'});notify('billingMessage',`Payment verified. ${data.plan.toUpperCase()} is active.`,'success');history.replaceState({},'',location.pathname);await loadUsage();}}catch(e){notify('billingMessage',e.message,'error');}}
 if(token)loadWorkspace();
 </script>
+<script src="/assets/motionit/motionit.js"></script>
 </body>
 </html>
 INDEX_HTML_EOF
