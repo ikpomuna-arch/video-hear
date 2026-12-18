@@ -73,8 +73,35 @@ function renderMessageActions(message) {
   if (!["completed","failed","cancelled"].includes(message.task_status || "completed")) return "";
   return '<div class="mi-message-actions"><button type="button" data-action="like" data-id="' + esc(message.task_id) +
     '" class="' + (message.liked ? 'is-active' : '') + '" aria-label="Like response" title="Like"><i class="ph ph-thumbs-up"></i></button>' +
-    '<button type="button" data-action="share" data-id="' + esc(message.task_id) +
-    '" aria-label="Share response" title="Share"><i class="ph ph-share-network"></i></button></div>';
+    '<button type="button" class="mi-share-action" data-action="share" data-id="' + esc(message.task_id) +
+    '" data-share-text="' + esc(message.content || "") + '" aria-label="Share response" title="Share"><i class="ph ph-share-network"></i></button></div>';
+}
+function formatChatMessage(value) {
+  let source = esc(value || "").replace(/\r\n?/g,"\n");
+  const codeBlocks = [];
+  source = source.replace(/```([\s\S]*?)```/g,(_,code) => {
+    const index=codeBlocks.length;
+    codeBlocks.push('<pre><code>'+code.replace(/^\n|\n$/g,"")+'</code></pre>');
+    return "\u0000CODE"+index+"\u0000";
+  });
+  source = source.replace(/`([^`\n]+)`/g,"<code>$1</code>")
+    .replace(/\*\*([^*\n]+)\*\*/g,"<strong>$1</strong>")
+    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g,"$1<em>$2</em>");
+  const blocks=source.split(/\n{2,}/).map(block => {
+    const lines=block.split("\n");
+    if(lines.every(line=>/^\s*[-*]\s+/.test(line))) {
+      return "<ul>"+lines.map(line=>"<li>"+line.replace(/^\s*[-*]\s+/,"")+"</li>").join("")+"</ul>";
+    }
+    if(lines.every(line=>/^\s*\d+[.)]\s+/.test(line))) {
+      return "<ol>"+lines.map(line=>"<li>"+line.replace(/^\s*\d+[.)]\s+/,"")+"</li>").join("")+"</ol>";
+    }
+    if(/^#{1,3}\s/.test(block)) {
+      const level=(block.match(/^#+/)[0].length);
+      return "<h"+level+">"+block.replace(/^#{1,3}\s/,"").replace(/\n/g,"<br>")+"</h"+level+">";
+    }
+    return "<p>"+block.replace(/\n/g,"<br>")+"</p>";
+  }).join("");
+  return blocks.replace(/\u0000CODE(\d+)\u0000/g,(_,i)=>codeBlocks[Number(i)] || "");
 }
 function renderChat(task) {
   activateChat(task.prompt || currentPrompt);
@@ -91,18 +118,23 @@ function renderChat(task) {
   if (!root) return;
   const messages = task.conversation_messages || [];
   let html = "";
+  let activityInserted=false;
   if (messages.length) {
     messages.forEach(message => {
       const isUser = message.role === "user";
+      if (!isUser && task.intent === "chat" && message.task_id === task.id && !activityInserted) {
+        html += renderChatActivity(task);
+        activityInserted=true;
+      }
       let attached = [];
       try { attached = JSON.parse(message.attachments_json || "[]"); } catch (_) {}
       html += '<article class="mi-chat-message ' + (isUser ? "mi-chat-user" : "mi-chat-assistant") + '">' +
         '<div class="mi-chat-avatar">' + (isUser ? "YOU" : '<i class="ph ph-sparkle"></i>') + '</div>' +
         '<div class="mi-chat-message-body"><div class="mi-chat-author">' + (isUser ? "You" : "Motionit") + '</div>' +
-        '<p>' + esc(message.content || "") + '</p>' +
+        formatChatMessage(message.content || "") +
         (attached.length ? '<small class="mi-chat-attachments"><i class="ph ph-paperclip"></i> ' +
           esc(attached.map(x => x.filename).join(" · ")) + '</small>' : '') +
-        (!isUser ? renderMessageActions(message) : '') + '</div></article>';
+        (!isUser && message.task_intent === "chat" ? renderMessageActions(message) : '') + '</div></article>';
     });
   } else {
     const attachmentsText = (task.attachments || []).map(x => x.filename).join(" · ");
@@ -115,15 +147,14 @@ function renderChat(task) {
         esc(event.message || event.title || "") + '</p></div></article>';
     });
   }
-  if (task.intent === "chat" || task.intent === "auto") html += renderChatActivity(task);
-  else if (!["completed","failed","cancelled","awaiting_approval"].includes(task.status)) {
+  if ((task.intent === "chat" || task.intent === "auto") && !activityInserted) html += renderChatActivity(task);
+  else if (task.intent !== "chat" && task.intent !== "auto" && !["completed","failed","cancelled","awaiting_approval"].includes(task.status)) {
     const live = task.stage_title || statusText[task.status] || "Motionit is working";
     html += '<div class="mi-chat-live"><span class="mi-thinking-dot" aria-hidden="true"></span><span>' + esc(live) + '</span><i></i><i></i><i></i></div>';
   }
   const wasNearBottom = root.scrollHeight - root.clientHeight - root.scrollTop < 130;
   root.innerHTML = html;
   if (wasNearBottom) root.scrollTop = root.scrollHeight;
-  loadConversations();
 }
 
 const callApi = async (path, options = {}) => {
@@ -459,7 +490,8 @@ function renderProduction(task) {
 }
 const statusText = {
   queued_plan:"Preparing request",checking_attachments:"Checking references",thinking:"Thinking",planning:"Planning",
-  revision:"Updating the plan",awaiting_approval:"Plan ready",queued:"Approved · queued",running:"Producing",
+  revision:"Updating the plan",chat_responding:"Writing response",chat_thoughts:"Thoughts",
+  awaiting_approval:"Plan ready",queued:"Approved · queued",running:"Producing",
   completed:"Completed",cancelled:"Cancelled",failed:"Failed"
 };
 function renderTask(task) {
@@ -474,7 +506,7 @@ function renderTask(task) {
   else if (["queued","running","completed"].includes(task.status)) markup = renderProduction(task);
   else if (task.status === "cancelled") markup = '<div class="mi-empty">Task cancelled. Your next request can start below.</div>';
   else if (task.status === "failed") markup = '<div class="mi-error">' + esc(task.error || "Motionit could not complete this task.") + '</div>';
-  if (task.intent === "production" && ["completed","failed","cancelled"].includes(task.status)) {
+  if (task.intent === "production" && !task.download_available && ["failed","cancelled"].includes(task.status)) {
     markup += '<div class="mi-task-feedback"><span>Was this useful?</span>' + renderMessageActions({task_id:task.id,task_status:task.status,liked:task.liked}) + '</div>';
   }
   root.innerHTML = markup;
@@ -508,6 +540,10 @@ function renderTask(task) {
       '<textarea id="motionit-edit-input" maxlength="4000" placeholder="Make the opening faster, change the typography, replace the music…"></textarea>' +
       '<button type="button" class="mi-approve" data-action="edit" data-id="' + esc(task.id) + '">Apply edit</button></div>' :
       '<div class="mi-edit-dock"><strong>Motionit is updating this project</strong><span>Your previous finished cut remains available while the next version is being produced.</span></div>');
+    if (task.status === "completed") {
+      result.innerHTML += '<div class="mi-task-feedback"><span>Was this useful?</span>' +
+        renderMessageActions({task_id:task.id,task_status:task.status,liked:task.liked}) + '</div>';
+    }
     const video = $("motionit-preview"), scrub = $("motionit-scrub"), timecode = $("motionit-timecode");
     annotateMode = false; annotationDirty = false;
     setupFrameAnnotation();
@@ -527,8 +563,12 @@ function renderTask(task) {
   else startPolling(task.id);
 }
 async function pollOnce(id) {
+  const previousStatus=activeTask && activeTask.status;
   const task = await callApi("/api/motionit/tasks/" + encodeURIComponent(id));
   renderTask(task);
+  if (previousStatus!==task.status && ["completed","failed","cancelled"].includes(task.status)) {
+    await loadConversations();
+  }
 }
 function startPolling(id) {
   if (pollTimer) clearTimeout(pollTimer);
@@ -756,11 +796,15 @@ async function setTaskReaction(id,button) {
   } catch(error) { setText("motionit-error",error.message); }
   finally { button.disabled=false; }
 }
-async function shareTask(id) {
-  const task=activeTask && activeTask.id===id ? activeTask : null;
+async function shareTask(id,button) {
+  let task=activeTask && activeTask.id===id ? activeTask : null;
+  if (!task) {
+    try { task=await callApi("/api/motionit/tasks/"+encodeURIComponent(id)); }
+    catch (_) { task=null; }
+  }
   const title=(task && task.plan && task.plan.title) || (task && task.project_title) || "Motionit";
-  const text=(task && task.answer_text) || (task && task.plan && task.plan.planning_summary) ||
-    (task && task.prompt) || "A result created with Motionit.";
+  const text=(button && button.dataset.shareText) || (task && task.answer_text) ||
+    (task && task.plan && task.plan.planning_summary) || (task && task.prompt) || "A result created with Motionit.";
   const payload={title:"Motionit · "+title,text:String(text).slice(0,1800),url:window.location.href};
   try {
     if(navigator.share) await navigator.share(payload);
@@ -783,7 +827,7 @@ function handleClick(event) {
   } else if (action === "like") {
     setTaskReaction(id,button);
   } else if (action === "share") {
-    shareTask(id);
+    shareTask(id,button);
   } else if (action === "remove-file") {
     const index = Number(button.dataset.index);
     if (attachments[index]) { URL.revokeObjectURL(attachments[index].url); attachments.splice(index,1); renderAttachments(); }
