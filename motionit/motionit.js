@@ -4,6 +4,8 @@ const $ = id => document.getElementById(id);
 let attachments = [];
 let activeTask = null;
 let pollTimer = null;
+let annotateMode = false;
+let annotationDirty = false;
 let settings = null;
 let skills = [];
 let builtins = [];
@@ -306,7 +308,8 @@ function renderTask(task) {
     result.innerHTML = '<div class="mi-editor-top"><span>EDITABLE CUT</span><span>' +
       esc((task.plan && task.plan.aspect_ratio) || "16:9") + ' · ' +
       Number((task.plan && task.plan.duration_seconds) || 0) + 's</span></div>' +
-      '<video id="motionit-preview" controls playsinline preload="metadata" src="' + esc(task.download_url) + '"></video>' +
+      '<div class="mi-preview-wrap"><video id="motionit-preview" controls playsinline preload="metadata" src="' + esc(task.download_url) + '"></video><canvas id="motionit-annotation" aria-label="Draw on the current video frame"></canvas></div>' +
+      '<div class="mi-annotate-row"><button id="motionit-annotate" type="button" data-action="annotate">Draw on frame</button><span class="small">Mark a frame, then describe the change below.</span></div>' +
       '<div class="mi-editor-controls"><span class="small">Timeline</span><input id="motionit-scrub" type="range" min="0" max="1000" value="0" aria-label="Scrub video timeline">' +
       '<span id="motionit-timecode" class="small">00:00</span></div>' +
       '<div class="mi-timeline-lanes"><div class="mi-lane-label">SCENES</div><div class="mi-timeline-track">' +
@@ -319,6 +322,8 @@ function renderTask(task) {
       '<textarea id="motionit-edit-input" maxlength="4000" placeholder="Make the opening faster, change the typography, replace the music…"></textarea>' +
       '<button type="button" class="mi-approve" data-action="edit" data-id="' + esc(task.id) + '">Apply edit</button></div>';
     const video = $("motionit-preview"), scrub = $("motionit-scrub"), timecode = $("motionit-timecode");
+    annotateMode = false; annotationDirty = false;
+    setupFrameAnnotation();
     if (video && scrub) {
       const updateScrub = () => {
         if (video.duration) scrub.value = String(Math.round(video.currentTime / video.duration * 1000));
@@ -398,6 +403,48 @@ async function cancelTask(id) {
     stopPolling(); await pollOnce(id);
   } catch (error) { setText("motionit-error", error.message); }
 }
+function setupFrameAnnotation() {
+  const video = $("motionit-preview"), canvas = $("motionit-annotation");
+  if (!video || !canvas) return;
+  const resize = () => {
+    const rect = video.getBoundingClientRect();
+    const snapshot = annotationDirty ? canvas.toDataURL("image/png") : null;
+    canvas.width = Math.max(1, Math.round(rect.width));
+    canvas.height = Math.max(1, Math.round(rect.height));
+    if (snapshot) {
+      const image = new Image();
+      image.onload = () => canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+      image.src = snapshot;
+    }
+  };
+  video.addEventListener("loadedmetadata", resize);
+  if (video.readyState >= 1) resize();
+  canvas.addEventListener("pointerdown", event => {
+    if (!annotateMode) return;
+    canvas.setPointerCapture(event.pointerId);
+    const rect = canvas.getBoundingClientRect(), ctx = canvas.getContext("2d");
+    ctx.beginPath(); ctx.moveTo(event.clientX - rect.left, event.clientY - rect.top);
+    ctx.strokeStyle = "#b8f3c9"; ctx.lineWidth = 4; ctx.lineCap = "round"; ctx.lineJoin = "round";
+    canvas.dataset.drawing = "1"; annotationDirty = true;
+  });
+  canvas.addEventListener("pointermove", event => {
+    if (!annotateMode || canvas.dataset.drawing !== "1") return;
+    const rect = canvas.getBoundingClientRect(), ctx = canvas.getContext("2d");
+    ctx.lineTo(event.clientX - rect.left, event.clientY - rect.top); ctx.stroke();
+  });
+  const stop = () => { canvas.dataset.drawing = "0"; };
+  canvas.addEventListener("pointerup", stop);
+  canvas.addEventListener("pointercancel", stop);
+}
+function toggleFrameAnnotation() {
+  const canvas = $("motionit-annotation"), button = $("motionit-annotate"), video = $("motionit-preview");
+  if (!canvas || !button) return;
+  annotateMode = !annotateMode;
+  if (annotateMode && video) video.pause();
+  canvas.classList.toggle("active", annotateMode);
+  button.classList.toggle("active", annotateMode);
+  button.textContent = annotateMode ? "Finish drawing" : "Draw on frame";
+}
 async function editTask(id) {
   const input = $("motionit-edit-input");
   const message = input ? input.value.trim() : "";
@@ -405,8 +452,10 @@ async function editTask(id) {
   const button = document.querySelector('[data-action="edit"][data-id="' + id + '"]');
   if (button) { button.disabled = true; button.textContent = "Working…"; }
   try {
+    const canvas = $("motionit-annotation");
+    const annotation_data = annotationDirty && canvas ? canvas.toDataURL("image/png").split(",")[1] : "";
     const result = await callApi("/api/motionit/tasks/" + encodeURIComponent(id) + "/edit", {
-      method:"POST", body:JSON.stringify({ message })
+      method:"POST", body:JSON.stringify({ message, annotation_data })
     });
     stopPolling();
     const task = await callApi("/api/motionit/tasks/" + encodeURIComponent(result.task_id));
@@ -461,6 +510,8 @@ function handleClick(event) {
   } else if (action === "seek") {
     const video = $("motionit-preview");
     if (video) video.currentTime = Math.max(0, Number(button.dataset.seek || 0));
+  } else if (action === "annotate") {
+    toggleFrameAnnotation();
   }
 }
 function init() {
