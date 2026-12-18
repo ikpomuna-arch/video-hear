@@ -241,8 +241,9 @@ def _task(tid):
     if x.get("conversation_id"):
         x["conversation_messages"]=[dict(a) for a in c.execute(
             """SELECT m.id,m.task_id,m.role,m.content,m.attachments_json,m.created_at,
-                      COALESCE(r.liked,0) AS liked
+                      COALESCE(r.liked,0) AS liked, t.status AS task_status, t.intent AS task_intent
                FROM motionit_conversation_messages m
+               JOIN motionit_tasks t ON t.id=m.task_id
                LEFT JOIN motionit_task_reactions r ON r.task_id=m.task_id
                WHERE m.conversation_id=? ORDER BY m.id ASC LIMIT 120""",
             (x["conversation_id"],)).fetchall()]
@@ -318,7 +319,7 @@ def _stream_update(tid,message,stage="planning",progress=60):
         c.execute("UPDATE motionit_events SET message=?,stage=?,progress=?,created_at=? WHERE id=?",
                   (message,stage,float(progress),time.time(),row["id"]))
     else:
-        _event(c,tid,"stream","Live creative assessment",message,stage,progress)
+        _event(c,tid,"stream","Live response summary",message,stage,progress)
     c.commit(); c.close()
 
 
