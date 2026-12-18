@@ -232,6 +232,8 @@ def _public_task(value):
     if not value:
         return None
     result = dict(value)
+    # This is a concise, user-facing assessment of supplied references, not hidden model reasoning.
+    result["reference_summary"] = str(result.get("attachment_summary") or "")[:4000]
     for field in ("owner_id", "output_path", "enabled_skills_json", "feedback_json", "cancel_requested", "attachment_summary"):
         result.pop(field, None)
     return result
@@ -1047,7 +1049,7 @@ def register_motionit(app,mcp):
     async def task_events(tid:str,req:Request,resp:Response,after_id:int=0):
         owner=_owner(req,resp); _owned(tid,owner)
         c=db()
-        rows=c.execute("SELECT id,kind,title,message,stage,progress,created_at FROM motionit_events WHERE task_id=? AND id>? ORDER BY id ASC LIMIT 100",
+        rows=c.execute("SELECT id,kind,title,message,stage,progress,created_at FROM motionit_events WHERE task_id=? AND id>? ORDER BY id ASC LIMIT 500",
                        (tid,max(0,after_id))).fetchall()
         c.close()
         return {"events":[dict(r) for r in rows]}
