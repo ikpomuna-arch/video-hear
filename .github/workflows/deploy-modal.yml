@@ -102,12 +102,14 @@ jobs:
         shell: bash
         run: |
           set +e
+          HEALTH_OK=false
           echo "---- Triggering the public health route ----"
           for attempt in {1..12}; do
             code="$(curl -sS --max-time 12 -o /tmp/video-hear-health.json -w "%{http_code}" https://ikpo02087--video-hear-platform-server.us-east.modal.direct/health 2>/dev/null)"
             echo "Health probe ${attempt}: HTTP ${code:-000}"
             if [ "${code}" = "200" ]; then
               cat /tmp/video-hear-health.json
+              HEALTH_OK=true
               break
             fi
             if [ -f /tmp/video-hear-health.json ]; then
@@ -121,3 +123,8 @@ jobs:
 
           echo "---- Modal Server logs (latest 200 entries) ----"
           modal server logs video-hear-platform/Server --tail 200 --timestamps || true
+
+          if [ "${HEALTH_OK}" != "true" ]; then
+            echo "ERROR: the deployed public health probe did not return HTTP 200."
+            exit 1
+          fi
