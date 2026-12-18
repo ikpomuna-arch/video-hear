@@ -910,8 +910,17 @@ def register_motionit(app,mcp):
     async def edit_completed_task(tid:str,req:Request,resp:Response):
         owner=_owner(req,resp); source=_owned(tid,owner)
         if source["status"]!="completed": raise HTTPException(409,"Chat editing is available after the first cut is ready.")
-        message=str((await req.json()).get("message") or "").strip()
+        body=await req.json()
+        message=str(body.get("message") or "").strip()
         if not message or len(message)>4000: raise HTTPException(400,"Describe the change in up to 4,000 characters.")
+        annotation=str(body.get("annotation_data") or "").strip()
+        annotation_bytes=None
+        if annotation:
+            try: annotation_bytes=base64.b64decode(annotation,validate=True)
+            except Exception: raise HTTPException(400,"The frame annotation could not be decoded.")
+            if len(annotation_bytes)>8*1024*1024: raise HTTPException(413,"Frame annotations must be 8 MB or smaller.")
+            if not annotation_bytes.startswith(b"\\x89PNG\\r\\n\\x1a\\n"): raise HTTPException(415,"Frame annotation must be a PNG image.")
+            message += "\\n\\nThe user also drew a visual annotation on the current video frame. Treat the attached frame-annotation.png as explicit visual edit guidance and apply the marked change to that moment."
         new_id=uuid.uuid4().hex; folder=ROOT/new_id; att=folder/"attachments"; att.mkdir(parents=True,exist_ok=True)
         c=db()
         try:
@@ -922,6 +931,10 @@ def register_motionit(app,mcp):
                 if not src.is_file(): continue
                 dst=att/(uuid.uuid4().hex+src.suffix.lower()); shutil.copy2(src,dst)
                 copied.append((uuid.uuid4().hex,new_id,row["filename"],row["mime_type"],row["size_bytes"],str(dst),time.time()))
+            if annotation_bytes:
+                annotation_path=att/"frame-annotation.png"
+                annotation_path.write_bytes(annotation_bytes)
+                copied.append((uuid.uuid4().hex,new_id,"frame-annotation.png","image/png",len(annotation_bytes),str(annotation_path),time.time()))
             now=time.time()
             c.execute("""INSERT INTO motionit_tasks
               (id,owner_id,prompt,status,plan_json,attachment_summary,enabled_skills_json,feedback_json,
