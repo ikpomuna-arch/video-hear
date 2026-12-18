@@ -125,7 +125,7 @@ main.wrap{width:100%;max-width:none;margin:0;padding:0 0 30px}
 .mi-edit-dock>div{display:flex;flex-direction:column;gap:3px}
 .mi-edit-dock strong{font-size:12px;color:#e9f4eb}
 .mi-edit-dock span{font-size:10px;color:#8e9b92;line-height:1.5}
-.mi-edit-dock textarea{width:100%;min-height:65px;max-height:150px;resize:vertical;background:#090e0b;border:1px solid #344038;border-radius:10px;padding:10px 11px;color:#f2f7f3;font:12px/1.55 inherit;outline:none}
+.mi-edit-dock textarea{width:100%;min-height:65px;max-height:150px;resize:vertical;background:#090e0b;border:1px solid #344038;border-radius:10px;padding:10px 11px;color:#f2f7f3;font:inherit;font-size:12px;line-height:1.55;outline:none}
 .mi-edit-dock textarea:focus{border-color:rgba(190,239,207,.5)}
 .mi-edit-dock .mi-approve{justify-self:end}
 @media(max-width:560px){.mi-timeline-lanes{grid-template-columns:42px minmax(0,1fr)}.mi-timeline-scene{flex-basis:88px}.mi-result-actions{align-items:flex-start;flex-direction:column}.mi-export-actions{width:100%}.mi-export-actions>*{flex:1;justify-content:center}.mi-edit-dock .mi-approve{width:100%;justify-content:center}}
