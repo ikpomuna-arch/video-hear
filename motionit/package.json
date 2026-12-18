@@ -1,0 +1,13 @@
+{
+  "name": "video-hear-motionit-renderer",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "dependencies": {
+    "@hyperframes/producer": "0.10.46",
+    "hyperframes": "0.10.46",
+    "gsap": "3.14.2"
+  }
+}
