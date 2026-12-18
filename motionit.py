@@ -280,7 +280,13 @@ def _plan_worker(tid):
     t=_task(tid)
     if not t or t["status"]!="queued_plan": return
     try:
-        _update(tid,status="checking_attachments")
+        c=db()
+        claimed=c.execute("UPDATE motionit_tasks SET status='checking_attachments',stage='checking_attachments',stage_title='Checking your attachments',progress=2,updated_at=? WHERE id=? AND status='queued_plan'",(time.time(),tid))
+        c.commit()
+        c.close()
+        if claimed.rowcount != 1:
+            return
+        t=_task(tid)
         _push(tid,"stage","Checking your attachments","Validating and inspecting each image or video before planning.","checking_attachments",4)
         _cancel_check(tid)
         blocks,meta=_visual_context(tid)
@@ -289,6 +295,7 @@ def _plan_worker(tid):
         _update(tid,status="thinking",attachment_summary=summary)
         _push(tid,"status","Thinking","Reviewing your creative brief and reference material.","thinking",18)
         _cancel_check(tid)
+        _update(tid,status="planning")
         _push(tid,"status","Thoughts","The references are checked. I’m shaping the scenes, motion language and production sequence.","planning",60)
         c=db(); row=c.execute("SELECT plan_json,feedback_json,revision,enabled_skills_json FROM motionit_tasks WHERE id=?",(tid,)).fetchone(); c.close()
         prev=json.loads(row["plan_json"]) if row["plan_json"] else None
@@ -523,13 +530,17 @@ def _render(tid,project,out):
 
 
 def _production_worker(tid):
+    c=db()
+    claimed=c.execute("UPDATE motionit_tasks SET status='running',stage='asset_preparation',stage_title='Preparing approved production',progress=2,updated_at=? WHERE id=? AND status='queued'",(time.time(),tid))
+    c.commit()
+    c.close()
+    if claimed.rowcount != 1: return
     t=_task(tid)
-    if not t or t["status"]!="queued": return
+    if not t: return
     owner=t["owner_id"]; plan=t["plan"]; folder=ROOT/tid; assets=folder/"assets"
     assets.mkdir(parents=True,exist_ok=True); out=folder/"motionit.mp4"
     try:
         if not plan: raise RuntimeError("The approved plan is missing.")
-        _update(tid,status="running")
         _push(tid,"stage","Preparing approved production","The accepted plan is active. Reference media and production branches are being staged.","asset_preparation",4)
         c=db(); uploads=c.execute("SELECT * FROM motionit_attachments WHERE task_id=?",(tid,)).fetchall(); c.close()
         refs=[]
