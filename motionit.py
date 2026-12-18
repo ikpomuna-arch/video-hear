@@ -24,6 +24,8 @@ MODEL_SERVER_LOCK = __import__("threading").Lock()
 MODEL_LOG_PATH = DATA/"logs"/"llama-server.log"
 MAX_FILES, MAX_FILE, MAX_TOTAL = 20, 100 * 1024 * 1024, 500 * 1024 * 1024
 IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"}
+AUDIO_TYPES = {"audio/mpeg","audio/mp3","audio/wav","audio/x-wav","audio/mp4","audio/aac","audio/ogg","audio/flac","audio/webm","audio/x-m4a"}
+AUDIO_EXTS = {".mp3",".wav",".m4a",".aac",".ogg",".flac",".webm"}
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".mpeg", ".mpg", ".3gp"}
 VOICE = None
 VOICE_LOCK = __import__("threading").Lock()
@@ -234,6 +236,8 @@ def _cancel_check(tid):
 
 def _file_previews(path,mime):
     frames=[]
+    if mime.startswith("audio/"):
+        return frames
     if mime.startswith("image/"):
         with tempfile.NamedTemporaryFile(suffix=".jpg",delete=False) as f: out=Path(f.name)
         try:
@@ -262,6 +266,12 @@ def _visual_context(tid):
         path=Path(row["file_path"])
         metadata.append({"filename":row["filename"],"mime_type":row["mime_type"],"size_bytes":row["size_bytes"]})
         if not path.is_file(): continue
+        if row["mime_type"].startswith("audio/"):
+            probe=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(path)],capture_output=True,text=True,timeout=20)
+            try: audio_duration=max(0,float(probe.stdout.strip()))
+            except Exception: audio_duration=0
+            blocks.append({"type":"text","text":f"Audio reference: {row['filename']} · {audio_duration:.1f}s. This is user-supplied audio; preserve and use it as a source track when the brief requests it."})
+            continue
         for mime,data,label in _file_previews(path,row["mime_type"]):
             if n>=24: break
             blocks.append({"type":"text","text":f"Reference: {row['filename']} ({label})"})
@@ -675,7 +685,7 @@ def _production_worker(tid):
         # Add generated image assets to the exact project paths passed to the creative coder.
         for path in sorted(assets.glob("generated-*.png")):
             refs.append({"filename":path.name,"path":"assets/"+path.name,"mime":"image/png","generated":True})
-        audio=[]
+        audio=[item["path"] for item in refs if str(item.get("mime") or "").startswith("audio/")]
         if (assets/"voiceover.wav").is_file(): audio.append("assets/voiceover.wav")
         if (assets/"soundtrack.wav").is_file(): audio.append("assets/soundtrack.wav")
         _push(tid,"stage","Writing HTML and GSAP scenes","The creative coding branch is authoring the approved scenes, animation timelines and audio lanes.","html_gsap",42)
@@ -836,10 +846,16 @@ def register_motionit(app,mcp):
                 name=Path(f.filename or "attachment").name[:140]
                 ext=Path(name).suffix.lower()
                 mime=(f.content_type or mimetypes.guess_type(name)[0] or "").split(";")[0].lower()
-                if mime not in IMAGE_TYPES and not mime.startswith("video/"): raise HTTPException(415,f"{name}: only image and video files are supported.")
+                if mime not in IMAGE_TYPES and not mime.startswith("video/") and mime not in AUDIO_TYPES:
+                    raise HTTPException(415,f"{name}: attach an image, video or audio file.")
                 if mime.startswith("image/") and mime not in IMAGE_TYPES: raise HTTPException(415,f"{name}: unsupported image format.")
                 if mime.startswith("video/") and ext not in VIDEO_EXTS: ext=".mp4" if "mp4" in mime else (".webm" if "webm" in mime else ".mov")
                 if mime.startswith("video/") and ext not in VIDEO_EXTS: raise HTTPException(415,f"{name}: unsupported video format.")
+                if mime in AUDIO_TYPES and ext not in AUDIO_EXTS:
+                    ext=".mp3" if mime in ("audio/mpeg","audio/mp3") else (".wav" if "wav" in mime else (".m4a" if mime in ("audio/mp4","audio/x-m4a") else ".ogg"))
+                if mime in AUDIO_TYPES:
+                    check=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(dst)],capture_output=True,text=True,timeout=20)
+                    if check.returncode: dst.unlink(missing_ok=True); raise HTTPException(415,f"{name}: the audio file could not be read.")
                 dst=att/(uuid.uuid4().hex+ext); size=0
                 with dst.open("wb") as out:
                     while True:
