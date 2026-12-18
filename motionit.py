@@ -15,8 +15,12 @@ DB = Path(os.getenv("DATABASE_PATH", str(DATA / "video_hear.db")))
 ROOT = Path(os.getenv("MOTIONIT_DIR", str(DATA / "motionit")))
 ROOT.mkdir(parents=True, exist_ok=True)
 SECRET = os.getenv("SECRET_KEY", "")
-MODEL = os.getenv("MOTIONIT_MODEL", "Qwen/Qwen4-35B-A3B")
-MODEL_URL = os.getenv("MOTIONIT_MODEL_URL", "https://api.deepinfra.com/v1/openai/chat/completions")
+MODEL = os.getenv("MOTIONIT_MODEL", "Qwen/Qwen3-VL-4B-Instruct-GGUF:Q4_K_M")
+MODEL_URL = os.getenv("MOTIONIT_MODEL_URL", "http://127.0.0.1:8001/v1/chat/completions")
+MODEL_SERVER = os.getenv("MOTIONIT_MODEL_SERVER", "/usr/local/bin/llama-server")
+MODEL_PORT = int(os.getenv("MOTIONIT_MODEL_PORT", "8001"))
+MODEL_PROCESS = None
+MODEL_SERVER_LOCK = __import__("threading").Lock()
 MAX_FILES, MAX_FILE, MAX_TOTAL = 20, 100 * 1024 * 1024, 500 * 1024 * 1024
 IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"}
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".mpeg", ".mpg", ".3gp"}
@@ -112,27 +116,48 @@ def _owner(req, resp):
     return owner
 
 
-def _key(owner):
-    key=os.getenv("MOTIONIT_API_KEY") or os.getenv("DEEPINFRA_API_KEY")
-    if key: return key
-    c=db(); row=c.execute("SELECT api_key_enc FROM motionit_settings WHERE owner_id=?",(owner,)).fetchone(); c.close()
-    return _dec(row["api_key_enc"]) if row else ""
+def _ensure_model_server():
+    global MODEL_PROCESS
+    with MODEL_SERVER_LOCK:
+        if MODEL_PROCESS is None or MODEL_PROCESS.poll() is not None:
+            binary=Path(MODEL_SERVER)
+            if not binary.is_file():
+                raise RuntimeError("The local llama.cpp server binary is missing from this Modal image.")
+            env=os.environ.copy()
+            env.setdefault("HF_HOME",str(DATA/"huggingface"))
+            env.setdefault("HUGGINGFACE_HUB_CACHE",str(DATA/"huggingface"/"hub"))
+            Path(env["HF_HOME"]).mkdir(parents=True,exist_ok=True)
+            command=[str(binary),"-hf",MODEL,"--host","127.0.0.1","--port",str(MODEL_PORT),
+                     "--ctx-size",os.getenv("MOTIONIT_CONTEXT_SIZE","8192"),"--parallel","1",
+                     "--n-gpu-layers","0","--jinja","--log-timestamps"]
+            log.info("Starting local GGUF model server: %s", " ".join(command))
+            MODEL_PROCESS=subprocess.Popen(command,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.STDOUT)
+    deadline=time.time()+300
+    while time.time()<deadline:
+        if MODEL_PROCESS is not None and MODEL_PROCESS.poll() is not None:
+            raise RuntimeError("The local GGUF model server exited during startup. Check Modal logs for llama.cpp diagnostics.")
+        try:
+            response=requests.get(f"http://127.0.0.1:{MODEL_PORT}/health",timeout=3)
+            if response.status_code==200:
+                return
+        except requests.RequestException:
+            pass
+        time.sleep(2)
+    raise RuntimeError("The local GGUF model did not become ready within five minutes. Check Modal CPU/memory capacity and model download logs.")
 
 
 def _llm(owner, messages, json_mode=False, max_tokens=4500, tools=None):
-    key=_key(owner)
-    if not key:
-        raise RuntimeError("Add a DeepInfra API key in Motionit settings. Qwen4-35B-A3B is open-weight, but hosted inference is usage-billed.")
-    payload={"model":MODEL,"messages":messages,"max_tokens":max_tokens,"temperature":1.0,"top_p":0.95,"reasoning_effort":"xhigh","chat_template_kwargs":{"preserve_thinking":True,"reasoning_effort":"xhigh"}}
+    _ensure_model_server()
+    payload={"model":MODEL,"messages":messages,"max_tokens":max_tokens,"temperature":0.7,"top_p":0.8}
     if json_mode: payload["response_format"]={"type":"json_object"}
     if tools: payload.update({"tools":tools,"tool_choice":"auto"})
-    r=requests.post(MODEL_URL,headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"},json=payload,timeout=(20,240))
+    r=requests.post(MODEL_URL,headers={"Content-Type":"application/json"},json=payload,timeout=(20,300))
     if r.status_code>=400:
         try: detail=r.json().get("error",{}).get("message","")
         except Exception: detail=""
-        raise RuntimeError(f"Model request failed ({r.status_code}). {detail[:400]}")
+        raise RuntimeError(f"Local GGUF inference failed ({r.status_code}). {detail[:400]}")
     data=r.json()
-    if not data.get("choices"): raise RuntimeError("The model returned an empty answer.")
+    if not data.get("choices"): raise RuntimeError("The local model returned an empty answer.")
     return data["choices"][0]["message"]
 
 
@@ -674,15 +699,7 @@ def register_motionit(app,mcp):
     @app.get("/api/motionit/settings")
     async def settings(req:Request,resp:Response):
         owner=_owner(req,resp); c=db(); r=c.execute("SELECT model FROM motionit_settings WHERE owner_id=?",(owner,)).fetchone(); c.close()
-        return {"provider":"DeepInfra","model":r["model"] if r else MODEL,"configured":bool(_key(owner)),"weights_open":True,"inference":"Usage-billed cloud inference."}
-
-    @app.post("/api/motionit/settings/model-key")
-    async def save_model_key(req:Request,resp:Response):
-        owner=_owner(req,resp); body=await req.json(); key=str(body.get("api_key") or "").strip()
-        if len(key)<20 or len(key)>300: raise HTTPException(400,"Enter a valid DeepInfra API key.")
-        c=db(); c.execute("""INSERT INTO motionit_settings(owner_id,model,api_key_enc,updated_at) VALUES(?,?,?,?)
-            ON CONFLICT(owner_id) DO UPDATE SET model=excluded.model,api_key_enc=excluded.api_key_enc,updated_at=excluded.updated_at""",(owner,MODEL,_enc(key),time.time())); c.commit(); c.close()
-        return {"ok":True,"configured":True}
+        return {"provider":"Modal local runtime","model":MODEL,"configured":True,"weights_open":True,"inference":"GGUF weights run locally inside Modal; no external inference API or per-token provider key."}
 
     @app.get("/api/motionit/skills")
     async def list_skills(req:Request,resp:Response):
@@ -730,7 +747,6 @@ def register_motionit(app,mcp):
         owner=_owner(req,resp); prompt=str(prompt or "").strip()
         if not prompt or len(prompt)>12000: raise HTTPException(400,"Enter a production brief up to 12,000 characters.")
         if len(files)>MAX_FILES: raise HTTPException(413,"Motionit accepts a maximum of 20 image/video attachments per task.")
-        if not _key(owner): raise HTTPException(503,"Add a DeepInfra API key in Motionit settings before starting a plan.")
         try: ids=json.loads(enabled_skills or "[]"); ids=ids if isinstance(ids,list) else []
         except Exception: ids=[]
         tid=uuid.uuid4().hex; folder=ROOT/tid; att=folder/"attachments"; att.mkdir(parents=True,exist_ok=True)
