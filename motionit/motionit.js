@@ -294,7 +294,7 @@ function renderTask(task) {
   else if (task.status === "failed") markup = '<div class="mi-error">' + esc(task.error || "Motionit could not complete this task.") + '</div>';
   root.innerHTML = markup;
   const result = $("motionit-result");
-  if (task.status === "completed" && task.download_available) {
+  if (task.download_available) {
     result.hidden = false;
     let cursor = 0;
     const sceneTimeline = ((task.plan && task.plan.scenes) || []).map((scene, index) => {
@@ -318,9 +318,11 @@ function renderTask(task) {
       '</span><div class="mi-export-actions"><a class="mi-approve" href="' + esc(task.download_url) +
       '" download="motionit.mp4">Export MP4</a><a class="mi-export-project" href="/api/motionit/tasks/' +
       esc(task.id) + '/project">Editable project</a></div></div>' +
+      (task.status === "completed" || task.status === "failed" ?
       '<div class="mi-edit-dock"><div><strong>Keep editing with Motionit</strong><span>Continue this project. Motionit keeps the same project and saves each finished version.</span></div>' +
       '<textarea id="motionit-edit-input" maxlength="4000" placeholder="Make the opening faster, change the typography, replace the music…"></textarea>' +
-      '<button type="button" class="mi-approve" data-action="edit" data-id="' + esc(task.id) + '">Apply edit</button></div>';
+      '<button type="button" class="mi-approve" data-action="edit" data-id="' + esc(task.id) + '">Apply edit</button></div>' :
+      '<div class="mi-edit-dock"><strong>Motionit is updating this project</strong><span>Your previous finished cut remains available while the next version is being produced.</span></div>');
     const video = $("motionit-preview"), scrub = $("motionit-scrub"), timecode = $("motionit-timecode");
     annotateMode = false; annotationDirty = false;
     setupFrameAnnotation();
