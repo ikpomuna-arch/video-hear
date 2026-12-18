@@ -10,18 +10,29 @@ ENV PYTHONUNBUFFERED=1 \
     TMP_DIR=/data/tmp \
     JOB_MAX_ATTEMPTS=3 \
     ALLOW_DEMO_BILLING=false \
-    MOTIONIT_MODEL=Qwen/Qwen4-35B-A3B \
+    MOTIONIT_MODEL=Qwen/Qwen3-VL-4B-Instruct-GGUF:Q4_K_M \
+    MOTIONIT_MODEL_SERVER=/usr/local/bin/llama-server \
+    MOTIONIT_CONTEXT_SIZE=8192 \
+    HF_HOME=/data/huggingface \
     KOKORO_MODEL_PATH=/app/models/kokoro-v1.0.int8.onnx \
     KOKORO_VOICES_PATH=/app/models/voices-v1.0.bin
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg ca-certificates curl gnupg fonts-inter libgomp1 espeak-ng libespeak-ng1 \
+    build-essential cmake git libcurl4-openssl-dev libssl-dev \
     libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxss1 \
     libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 \
     libpango-1.0-0 libcairo2 libatspi2.0-0 libgtk-3-0 libx11-xcb1 libxcb-dri3-0 \
     && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/*
+
+# Build llama.cpp locally; Motionit serves its GGUF model from this container.
+RUN git clone --depth 1 https://github.com/ggml-org/llama.cpp.git /tmp/llama.cpp \
+    && cmake -S /tmp/llama.cpp -B /tmp/llama.cpp/build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=OFF -DLLAMA_CURL=ON \
+    && cmake --build /tmp/llama.cpp/build --config Release -j 2 --target llama-server \
+    && install -m 0755 /tmp/llama.cpp/build/bin/llama-server /usr/local/bin/llama-server \
+    && rm -rf /tmp/llama.cpp
 
 WORKDIR /app
 RUN mkdir -p /app/models /app/static/motionit /app/motionit
