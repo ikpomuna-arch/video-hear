@@ -1,4 +1,6 @@
 
+
+# Redeploy after Modal secret updates so new container instances receive refreshed runtime credentials.
 name: Deploy Video Hear to Modal
 
 on:
