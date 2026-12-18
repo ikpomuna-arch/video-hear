@@ -135,7 +135,7 @@ def _ensure_model_server():
             log.info("Starting local GGUF model server: %s", " ".join(command))
             with MODEL_LOG_PATH.open("ab") as model_log:
                 MODEL_PROCESS=subprocess.Popen(command,env=env,stdout=model_log,stderr=subprocess.STDOUT)
-    deadline=time.time()+300
+    deadline=time.time()+600
     while time.time()<deadline:
         if MODEL_PROCESS is not None and MODEL_PROCESS.poll() is not None:
             try:
@@ -158,7 +158,7 @@ def _llm(owner, messages, json_mode=False, max_tokens=4500, tools=None):
     payload={"model":MODEL,"messages":messages,"max_tokens":max_tokens,"temperature":0.7,"top_p":0.8}
     if json_mode: payload["response_format"]={"type":"json_object"}
     if tools: payload.update({"tools":tools,"tool_choice":"auto"})
-    r=requests.post(MODEL_URL,headers={"Content-Type":"application/json"},json=payload,timeout=(20,300))
+    r=requests.post(MODEL_URL,headers={"Content-Type":"application/json"},json=payload,timeout=(20,900))
     if r.status_code>=400:
         try: detail=r.json().get("error",{}).get("message","")
         except Exception: detail=""
