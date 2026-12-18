@@ -914,7 +914,7 @@ def register_motionit(app,mcp):
               (id,owner_id,prompt,status,plan_json,attachment_summary,enabled_skills_json,feedback_json,
                stage,stage_title,progress,created_at,updated_at,parent_task_id)
               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-              (new_id,owner,source["prompt"],"queued_plan",source.get("plan_json"),source.get("attachment_summary"),
+              (new_id,owner,source["prompt"],"queued_plan",(json.dumps(source.get("plan"),ensure_ascii=False) if source.get("plan") else None),source.get("attachment_summary"),
                source.get("enabled_skills_json") or "[]",json.dumps([message]),"queued","Preparing your edit",0,now,now,tid))
             for row in copied:
                 c.execute("INSERT INTO motionit_attachments(id,task_id,filename,mime_type,size_bytes,file_path,created_at) VALUES(?,?,?,?,?,?,?)",row)
