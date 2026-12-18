@@ -11,6 +11,40 @@ let skills = [];
 let builtins = [];
 let mentionItems = [];
 
+let currentPrompt = "";
+let currentAttachments = [];
+function activateChat(prompt) {
+  const home = document.querySelector(".mi-home");
+  if (home) home.classList.add("mi-chat-mode");
+  const chat = $("motionit-chat");
+  if (chat) chat.hidden = false;
+  if (prompt) currentPrompt = prompt;
+}
+function renderChat(task) {
+  activateChat(task.prompt || currentPrompt);
+  const title = task.project_title || (task.plan && task.plan.title) || "Naming your project…";
+  setText("motionit-project-title", title);
+  setText("motionit-chat-status", statusText[task.status] || task.status || "Working");
+  const root = $("motionit-messages");
+  if (!root) return;
+  const userText = task.prompt || currentPrompt;
+  const attachmentsText = (task.attachments || []).map(x => x.filename).join(" · ");
+  let html = '<article class="mi-chat-message mi-chat-user"><div class="mi-chat-avatar">YOU</div><div class="mi-chat-message-body"><div class="mi-chat-author">You</div><p>' + esc(userText) + '</p>' +
+    (attachmentsText ? '<small class="mi-chat-attachments"><i class="ph ph-paperclip"></i> ' + esc(attachmentsText) + '</small>' : '') + '</div></article>';
+  (task.events || []).forEach(event => {
+    const isError = event.kind === "error";
+    const isRename = event.kind === "rename";
+    html += '<article class="mi-chat-message mi-chat-assistant ' + (isError ? 'is-error' : '') + '"><div class="mi-chat-avatar">AI</div><div class="mi-chat-message-body"><div class="mi-chat-author">Motionit' +
+      (isRename ? ' · Project name' : '') + '</div><strong>' + esc(event.title || "Update") + '</strong><p>' + esc(event.message || "") + '</p></div></article>';
+  });
+  if (!["completed","failed","cancelled","awaiting_approval"].includes(task.status)) {
+    html += '<div class="mi-chat-live"><span class="mi-thinking-dot" aria-hidden="true"></span><span>' +
+      esc(task.stage_title || statusText[task.status] || "Motionit is working") + '</span><i></i><i></i><i></i></div>';
+  }
+  root.innerHTML = html;
+  root.scrollTop = root.scrollHeight;
+}
+
 const callApi = async (path, options = {}) => {
   const headers = { ...(options.headers || {}) };
   if (typeof token !== "undefined" && token) headers.Authorization = "Bearer " + token;
@@ -284,6 +318,7 @@ const statusText = {
 };
 function renderTask(task) {
   activeTask = task;
+  renderChat(task);
   const root = $("motionit-status-zone");
   if (!root) return;
   let markup = "";
@@ -368,6 +403,10 @@ async function submitTask() {
   const button = $("motionit-send");
   button.disabled = true; button.textContent = "Sending…";
   setText("motionit-error", "");
+  currentPrompt = prompt;
+  currentAttachments = attachments.map(x => x.file.name);
+  activateChat(prompt);
+  $("motionit-messages").innerHTML = '<article class="mi-chat-message mi-chat-user"><div class="mi-chat-avatar">YOU</div><div class="mi-chat-message-body"><div class="mi-chat-author">You</div><p>' + esc(prompt) + '</p></div></article><div class="mi-chat-live"><span class="mi-thinking-dot" aria-hidden="true"></span><span>Motionit is receiving your brief</span><i></i><i></i><i></i></div>';
   const body = new FormData();
   body.append("prompt", prompt);
   body.append("enabled_skills", JSON.stringify(selectedSkillIds()));
@@ -379,7 +418,11 @@ async function submitTask() {
     const task = await callApi("/api/motionit/tasks/" + encodeURIComponent(result.task_id));
     renderTask(task);
     await loadHistory();
-  } catch (error) { setText("motionit-error", error.message); }
+  } catch (error) {
+    setText("motionit-error", error.message);
+    const root = $("motionit-messages");
+    if (root) root.innerHTML += '<article class="mi-chat-message mi-chat-assistant is-error"><div class="mi-chat-avatar">AI</div><div class="mi-chat-message-body"><strong>Request could not start</strong><p>' + esc(error.message) + '</p></div></article>';
+  }
   finally {
     button.disabled = false;
     button.innerHTML = '<i class="ph ph-arrow-up"></i><span>Send</span>';
@@ -538,8 +581,11 @@ function init() {
   $("motionit-send").addEventListener("click", submitTask);
   $("motionit-settings-close").addEventListener("click", () => { $("motionit-settings").hidden = true; });
   $("motionit-new-task").addEventListener("click", () => {
-    stopPolling(); activeTask = null; $("motionit-status-zone").innerHTML = "";
-    $("motionit-result").hidden = true; $("motionit-input").focus();
+    stopPolling(); activeTask = null; currentPrompt = ""; currentAttachments = [];
+    const home = document.querySelector(".mi-home"); if (home) home.classList.remove("mi-chat-mode");
+    $("motionit-chat").hidden = true; $("motionit-messages").innerHTML = "";
+    $("motionit-status-zone").innerHTML = ""; $("motionit-result").hidden = true;
+    $("motionit-input").focus();
   });
   $("motionit-add-skill").addEventListener("click", addSkill);
   document.querySelectorAll(".mi-nav button[data-mi-tab]").forEach(button => button.addEventListener("click", () => setPane(button.dataset.miTab)));
