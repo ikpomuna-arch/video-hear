@@ -744,3 +744,326 @@ body.motionit-claude-mode .mi-chat-mode .mi-revise label{color:#62665d}
 body.motionit-claude-mode .mi-chat-mode .mi-revise button{
   background:#edf2ea;border-color:#dbe4d8;color:#45624a
 }
+
+
+/* Unified dark appearance across Video Hear and the Motionit conversation workspace. */
+:root{
+  color-scheme:dark;
+  --vh-ink:#080d0a;
+  --vh-panel:#101813;
+  --vh-panel-raised:#141e17;
+  --vh-line:rgba(190,222,197,.12);
+  --vh-text:#e7eee8;
+  --vh-muted:#98a49a;
+  --vh-mint:#b8e8c3;
+  --vh-green:#75c88d;
+}
+html{background:#080d0a;color-scheme:dark}
+body{
+  background:
+    radial-gradient(ellipse at 78% -10%,rgba(58,117,77,.19),transparent 42%),
+    radial-gradient(ellipse at 2% 52%,rgba(35,80,54,.13),transparent 39%),
+    linear-gradient(145deg,#080d0a 0%,#0b110d 54%,#080d0a 100%)!important;
+  color:#e7eee8!important;color-scheme:dark!important;
+}
+#dashboard{color:#e7eee8}
+#appSidebar{
+  background:rgba(7,12,9,.94)!important;
+  border-right-color:rgba(190,222,197,.11)!important;
+  color:#e1e9e2!important;
+}
+#appSidebar .mi-brand,#appSidebar .mi-side-account{color:#dbe5dd}
+#appSidebar .mi-nav button{color:#aab6ac}
+#appSidebar .mi-nav button:hover{background:rgba(138,199,151,.09)!important;color:#f0f7f1}
+#appSidebar .mi-nav button.active{
+  background:linear-gradient(100deg,rgba(111,202,139,.16),rgba(111,202,139,.045))!important;
+  border-color:rgba(165,230,182,.15)!important;color:#eef7ef!important;
+}
+#appSidebar .mi-nav-label{color:#7d8a7f}
+#appSidebar .mi-sidebar-bottom{border-color:rgba(190,222,197,.11)}
+#dashboard>.hero{color:#e7eee8}
+#dashboard>.hero #userLine,
+#dashboard .muted,
+#dashboard .small{color:#9aa79d}
+#dashboard>.hero .btn,
+#dashboard .btn,
+#dashboard button.secondary{
+  background:#172119;color:#dce8df;border-color:#2c3b30;
+}
+#usageCards>*,
+#dashboard>.glass.panel,
+#tab-images,#tab-transcribe,#tab-jobs,#tab-account,#tab-developer,#tab-billing{
+  background:linear-gradient(145deg,rgba(18,27,21,.94),rgba(9,15,11,.96))!important;
+  border-color:rgba(190,222,197,.12)!important;color:#e3ece4!important;
+}
+#dashboard>.tabs{background:rgba(10,16,12,.8);border-color:rgba(190,222,197,.12)}
+#dashboard>.tabs button{color:#aeb9b0}
+#dashboard>.tabs button.active{background:rgba(117,200,141,.13);color:#e7f3e9}
+#dashboard input,#dashboard textarea,#dashboard select,
+#appSidebar input,#appSidebar textarea,#appSidebar select{
+  color:#e5ede6;background:#101812;border-color:#344438;
+}
+#dashboard input::placeholder,#dashboard textarea::placeholder{color:#79877c}
+#dashboard a{color:#a9ddb5}
+#dashboard table{color:#dce7de}
+#dashboard th,#dashboard td{border-color:rgba(190,222,197,.12)}
+body.motionit-claude-mode{
+  background:
+    radial-gradient(ellipse at 78% -10%,rgba(58,117,77,.19),transparent 42%),
+    radial-gradient(ellipse at 2% 52%,rgba(35,80,54,.13),transparent 39%),
+    linear-gradient(145deg,#080d0a 0%,#0b110d 54%,#080d0a 100%)!important;
+  color:#e7eee8!important;color-scheme:dark!important;
+}
+body.motionit-claude-mode:before{
+  display:block;opacity:.09;
+  background-image:linear-gradient(rgba(194,235,205,.045) 1px,transparent 1px),linear-gradient(90deg,rgba(194,235,205,.045) 1px,transparent 1px);
+  background-size:54px 54px;
+}
+body.motionit-claude-mode #dashboard{background:transparent!important;color:#e7eee8!important}
+body.motionit-claude-mode #appSidebar{
+  background:rgba(7,12,9,.94)!important;border-right:1px solid rgba(190,222,197,.12)!important;
+  box-shadow:12px 0 48px rgba(0,0,0,.18)!important;color:#e1e9e2!important;
+}
+body.motionit-claude-mode .mi-brand{color:#e7eee8}
+body.motionit-claude-mode .mi-brandmark:before,
+body.motionit-claude-mode .mi-brandmark:after{
+  background:linear-gradient(180deg,#f3fff5,#8bd6a0)!important;box-shadow:0 0 20px rgba(126,222,158,.18);
+}
+body.motionit-claude-mode .mi-nav button{color:#aab6ac}
+body.motionit-claude-mode .mi-nav button:hover{background:rgba(138,199,151,.09)!important;color:#f0f7f1}
+body.motionit-claude-mode .mi-nav button.active{
+  background:linear-gradient(100deg,rgba(111,202,139,.16),rgba(111,202,139,.045))!important;
+  border:1px solid rgba(165,230,182,.15)!important;color:#eef7ef!important;
+}
+body.motionit-claude-mode .mi-nav button.active:after{background:#a9e7b8}
+body.motionit-claude-mode .mi-nav .mi-nav-label{color:#7d8a7f}
+body.motionit-claude-mode .mi-sidebar-bottom{border-color:rgba(190,222,197,.11)}
+body.motionit-claude-mode .mi-model-pill,
+body.motionit-claude-mode .mi-side-account{color:#96a499}
+body.motionit-claude-mode #dashboard>.hero{color:#e7eee8}
+body.motionit-claude-mode #dashboard>.hero #userLine{color:#9aa79d}
+body.motionit-claude-mode #dashboard>.hero .btn{
+  background:#172119!important;border:1px solid #2c3b30!important;color:#dce8df!important;
+}
+body.motionit-claude-mode #tab-motionit{
+  background:transparent!important;color:#e7eee8!important;border:0!important;box-shadow:none!important;
+}
+body.motionit-claude-mode .mi-intro h1{
+  color:#eaf3ec!important;
+  background:linear-gradient(110deg,#f1f7f2 12%,#bfe8c8 52%,#e5f1e7 90%);
+  -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;
+}
+body.motionit-claude-mode .mi-overline{color:#9bb09f}
+body.motionit-claude-mode .mi-intro p{color:#a4b1a7}
+body.motionit-claude-mode .mi-config-banner{
+  background:linear-gradient(145deg,#141e17,#0e1510)!important;
+  border:1px solid rgba(190,222,197,.13)!important;color:#dfe9e1!important;
+  box-shadow:0 12px 34px rgba(0,0,0,.18)!important;
+}
+body.motionit-claude-mode .mi-config-banner span{color:#9eada2}
+body.motionit-claude-mode .mi-chat-mode .mi-chat{
+  background:transparent!important;border:0!important;box-shadow:none!important;
+}
+body.motionit-claude-mode .mi-chat-header{
+  background:rgba(9,15,11,.91)!important;border:0!important;
+  border-bottom:1px solid rgba(190,222,197,.12)!important;
+  backdrop-filter:blur(20px);
+}
+body.motionit-claude-mode .mi-chat-project-kicker{color:#8fa293}
+body.motionit-claude-mode .mi-chat-project h2{color:#e7eee8}
+body.motionit-claude-mode .mi-chat-status{
+  color:#b7d2bd;background:rgba(104,170,120,.1);
+  border-color:rgba(159,213,172,.19);
+}
+body.motionit-claude-mode .mi-chat-header .mi-cancel{
+  background:#141e17!important;border:1px solid #304034!important;color:#dce8df!important;
+}
+body.motionit-claude-mode .mi-chat-header .mi-cancel:hover{
+  background:#1b2a20!important;border-color:#49644e!important;
+}
+body.motionit-claude-mode .mi-chat-scroll{background:transparent;scrollbar-color:#3b4d3e transparent}
+body.motionit-claude-mode .mi-chat-avatar{
+  background:linear-gradient(145deg,rgba(124,220,151,.17),rgba(75,137,91,.08));
+  border:1px solid rgba(163,235,181,.2);color:#bfe8c8;box-shadow:none;
+}
+body.motionit-claude-mode .mi-chat-user .mi-chat-avatar{
+  background:#171e18;border-color:#303a31;color:#aeb9b0;
+}
+body.motionit-claude-mode .mi-chat-message-body{background:transparent!important;color:#e2eae3}
+body.motionit-claude-mode .mi-chat-user .mi-chat-message-body{background:transparent!important}
+body.motionit-claude-mode .mi-chat-author{color:#94a297}
+body.motionit-claude-mode .mi-chat-message-body p{color:#d4ded6}
+body.motionit-claude-mode .mi-chat-message-body strong{color:#f0f5f0}
+body.motionit-claude-mode .mi-chat-message-body h1,
+body.motionit-claude-mode .mi-chat-message-body h2,
+body.motionit-claude-mode .mi-chat-message-body h3{color:#edf4ee}
+body.motionit-claude-mode .mi-chat-message-body ul,
+body.motionit-claude-mode .mi-chat-message-body ol{color:#d4ded6}
+body.motionit-claude-mode .mi-chat-message-body li{color:#d4ded6}
+body.motionit-claude-mode .mi-chat-message-body code{
+  background:#17221a;border:1px solid #304034;color:#c6e5cd;
+}
+body.motionit-claude-mode .mi-chat-message-body pre{
+  background:#0d140f;border:1px solid #2b3b2f;color:#d9e5db;
+}
+body.motionit-claude-mode .mi-chat-message-body pre code{background:transparent;border:0;color:#d9e5db}
+body.motionit-claude-mode .mi-chat-attachments{color:#8fa293}
+body.motionit-claude-mode .mi-chat-thinking,
+body.motionit-claude-mode .mi-chat-thoughts{
+  background:linear-gradient(145deg,rgba(20,30,23,.9),rgba(12,19,14,.92))!important;
+  border:1px solid rgba(190,222,197,.13)!important;color:#becbc0;
+}
+body.motionit-claude-mode .mi-chat-thinking>summary,
+body.motionit-claude-mode .mi-chat-thoughts>summary{color:#d2ddd4}
+body.motionit-claude-mode .mi-chat-thinking>summary strong,
+body.motionit-claude-mode .mi-chat-thoughts>summary strong{color:#e3ece4}
+body.motionit-claude-mode .mi-chat-thinking>summary .mi-thinking-caption{color:#8fa092}
+body.motionit-claude-mode .mi-chat-thinking>summary .ph-caret-down,
+body.motionit-claude-mode .mi-chat-thoughts>summary .ph-caret-down{color:#89998d}
+body.motionit-claude-mode .mi-chat-thinking-body,
+body.motionit-claude-mode .mi-chat-thoughts-body{color:#aebdb1}
+body.motionit-claude-mode .mi-thinking-spinner{
+  border-color:#405344;border-top-color:#a9e7b8;
+}
+body.motionit-claude-mode .mi-thinking-spinner.is-complete{background:#1e3424}
+body.motionit-claude-mode .mi-thinking-spinner.is-complete:after{color:#b9ecc5}
+body.motionit-claude-mode .mi-thoughts-symbol{background:#1b2a20;color:#b9e8c4}
+body.motionit-claude-mode .mi-chat-live-answer{color:#aab8ad}
+body.motionit-claude-mode .mi-chat-failure{
+  background:rgba(112,43,37,.17);border-color:rgba(221,128,117,.25);color:#f1b6ad;
+}
+body.motionit-claude-mode .mi-message-actions button{
+  color:#87968a;background:transparent;border-color:transparent;
+}
+body.motionit-claude-mode .mi-message-actions button:hover{
+  background:#18231b;border-color:#304034;color:#dce8df;
+}
+body.motionit-claude-mode .mi-message-actions button.is-active{
+  background:#1d3323;border-color:#36583e;color:#bde8c6;
+}
+body.motionit-claude-mode .mi-task-feedback{border-top-color:rgba(190,222,197,.12);color:#93a197}
+body.motionit-claude-mode .mi-plan-card,
+body.motionit-claude-mode .mi-run-card{
+  background:linear-gradient(145deg,#141e17,#0c130f)!important;
+  border:1px solid rgba(190,222,197,.14)!important;color:#e0e9e1!important;
+  box-shadow:0 18px 55px rgba(0,0,0,.2)!important;
+}
+body.motionit-claude-mode .mi-plan-top,
+body.motionit-claude-mode .mi-run-head{background:linear-gradient(110deg,rgba(94,165,112,.11),rgba(13,20,15,.35))}
+body.motionit-claude-mode .mi-plan-top h2,
+body.motionit-claude-mode .mi-run-head h2{color:#eff6f0}
+body.motionit-claude-mode .mi-plan-top p,
+body.motionit-claude-mode .mi-plan-direction{color:#b2c0b5}
+body.motionit-claude-mode .mi-plan-body h3,
+body.motionit-claude-mode .mi-stage-kicker{color:#9eafa2}
+body.motionit-claude-mode .mi-scene,
+body.motionit-claude-mode .mi-check-stage,
+body.motionit-claude-mode .mi-run-stage{
+  background:rgba(255,255,255,.025)!important;border-color:rgba(190,222,197,.11)!important;
+}
+body.motionit-claude-mode .mi-scene strong,
+body.motionit-claude-mode .mi-check-stage strong,
+body.motionit-claude-mode .mi-run-stage strong{color:#e5eee6}
+body.motionit-claude-mode .mi-scene p,
+body.motionit-claude-mode .mi-check-stage li,
+body.motionit-claude-mode .mi-run-stage p{color:#a6b4a9}
+body.motionit-claude-mode .mi-chat-mode .mi-composer{
+  background:linear-gradient(145deg,#17221a,#0f1711)!important;
+  border:1px solid rgba(190,222,197,.18)!important;border-radius:17px!important;
+  box-shadow:0 14px 44px rgba(0,0,0,.28),inset 0 1px rgba(255,255,255,.035)!important;
+}
+body.motionit-claude-mode .mi-chat-mode .mi-composer:focus-within{
+  border-color:rgba(169,231,184,.42)!important;
+  box-shadow:0 15px 50px rgba(0,0,0,.32),0 0 0 3px rgba(117,200,141,.07)!important;
+}
+body.motionit-claude-mode .mi-chat-mode .mi-prompt{color:#e7eee8!important}
+body.motionit-claude-mode .mi-chat-mode .mi-prompt::placeholder{color:#829086}
+body.motionit-claude-mode .mi-chat-mode .mi-icon-btn{background:transparent;color:#a4b2a7}
+body.motionit-claude-mode .mi-chat-mode .mi-icon-btn:hover{
+  background:#1d2a20;border-color:#34483a;color:#e2eee4;
+}
+body.motionit-claude-mode .mi-chat-mode .mi-send-btn{
+  background:linear-gradient(135deg,#c9f0d1,#82d79a)!important;color:#07120a!important;
+  box-shadow:0 5px 22px rgba(93,194,121,.17)!important;
+}
+body.motionit-claude-mode #motionit-error{color:#e6a69c}
+body.motionit-claude-mode .mi-chat-live{color:#b5c6b9;background:transparent}
+body.motionit-claude-mode .mi-result{
+  background:linear-gradient(145deg,#141e17,#0b120e)!important;
+  border:1px solid rgba(190,222,197,.15)!important;
+  box-shadow:0 18px 55px rgba(0,0,0,.24)!important;
+}
+body.motionit-claude-mode .mi-editor-top,
+body.motionit-claude-mode .mi-result-actions .small{color:#9eada2}
+body.motionit-claude-mode .mi-edit-dock{
+  background:linear-gradient(135deg,rgba(105,193,130,.09),rgba(255,255,255,.015))!important;
+  border-color:rgba(190,222,197,.16)!important;
+}
+body.motionit-claude-mode .mi-edit-dock strong{color:#e4eee6}
+body.motionit-claude-mode .mi-edit-dock span{color:#9eada2}
+body.motionit-claude-mode .mi-edit-dock textarea{
+  background:#0b120e!important;border-color:#344438!important;color:#e7eee8!important;
+}
+body.motionit-claude-mode #motionit-conversation-history{border-color:rgba(190,222,197,.1)}
+body.motionit-claude-mode .mi-conversation-heading{color:#849388}
+body.motionit-claude-mode .mi-conversation-link{color:#a9b6ab}
+body.motionit-claude-mode .mi-conversation-link:hover{
+  background:#18231b!important;color:#eef6ef;
+}
+body.motionit-claude-mode .mi-conversation-link.active{
+  background:#1a2a1e!important;color:#e8f2e9;
+}
+body.motionit-claude-mode .mi-conversation-link small,
+body.motionit-claude-mode .mi-conversation-empty{color:#829087}
+body.motionit-claude-mode .mi-chat-mode .mi-tray{
+  background:#111a14!important;border-color:#304034!important;
+  box-shadow:0 18px 50px rgba(0,0,0,.42)!important;
+}
+body.motionit-claude-mode .mi-tray h3,
+body.motionit-claude-mode .mi-skill-row strong{color:#e2ece4}
+body.motionit-claude-mode .mi-skill-row{
+  background:#151f18!important;border-color:#2b3a2e!important;color:#d9e5db;
+}
+body.motionit-claude-mode .mi-skill-row small{color:#9aa99e}
+body.motionit-claude-mode .mi-tray .field{
+  background:#0b120e!important;color:#e7eee8!important;border-color:#344438!important;
+}
+body.motionit-claude-mode .mi-mention-menu{
+  background:#121b15!important;border-color:#304034!important;
+  box-shadow:0 16px 44px rgba(0,0,0,.4)!important;
+}
+body.motionit-claude-mode .mi-mention-menu button{color:#dce7de}
+body.motionit-claude-mode .mi-mention-menu button:hover{background:#1b2a20}
+body.motionit-claude-mode .mi-chat-mode .mi-plan-actions{background:#111a14!important}
+body.motionit-claude-mode .mi-chat-mode .mi-plan-actions .mi-cancel{
+  color:#dbe6dd!important;border-color:#35473a!important;background:#172219!important;
+}
+body.motionit-claude-mode .mi-chat-mode .mi-revise input{
+  background:#0b120e!important;border-color:#344438!important;color:#e7eee8!important;
+}
+body.motionit-claude-mode .mi-chat-mode .mi-revise label{color:#a9b7ac}
+body.motionit-claude-mode .mi-chat-mode .mi-revise button{
+  background:#1b2d20!important;border-color:#36573e!important;color:#d9f0de!important;
+}
+body.motionit-claude-mode #dashboard input,
+body.motionit-claude-mode #dashboard textarea,
+body.motionit-claude-mode #dashboard select{
+  background:#0e1711;color:#e5ede6;border-color:#344438;
+}
+body.motionit-claude-mode #dashboard input::placeholder,
+body.motionit-claude-mode #dashboard textarea::placeholder{color:#7f8d82}
+body.motionit-claude-mode #dashboard .small,
+body.motionit-claude-mode #dashboard .muted{color:#98a69b}
+body.motionit-claude-mode #dashboard .glass.panel,
+body.motionit-claude-mode #dashboard #tab-images,
+body.motionit-claude-mode #dashboard #tab-transcribe,
+body.motionit-claude-mode #dashboard #tab-jobs,
+body.motionit-claude-mode #dashboard #tab-account,
+body.motionit-claude-mode #dashboard #tab-developer,
+body.motionit-claude-mode #dashboard #tab-billing{
+  background:linear-gradient(145deg,rgba(18,27,21,.95),rgba(9,15,11,.97))!important;
+  border-color:rgba(190,222,197,.12)!important;color:#e3ece4!important;
+}
+@media(prefers-reduced-motion:reduce){
+  body.motionit-claude-mode .mi-thinking-spinner{animation:none}
+}
