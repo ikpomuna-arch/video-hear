@@ -318,7 +318,7 @@ function renderTask(task) {
       '</span><div class="mi-export-actions"><a class="mi-approve" href="' + esc(task.download_url) +
       '" download="motionit.mp4">Export MP4</a><a class="mi-export-project" href="/api/motionit/tasks/' +
       esc(task.id) + '/project">Editable project</a></div></div>' +
-      '<div class="mi-edit-dock"><div><strong>Keep editing with Motionit</strong><span>Describe a change. Motionit will create a new editable version while preserving this cut.</span></div>' +
+      '<div class="mi-edit-dock"><div><strong>Keep editing with Motionit</strong><span>Continue this project. Motionit keeps the same project and saves each finished version.</span></div>' +
       '<textarea id="motionit-edit-input" maxlength="4000" placeholder="Make the opening faster, change the typography, replace the music…"></textarea>' +
       '<button type="button" class="mi-approve" data-action="edit" data-id="' + esc(task.id) + '">Apply edit</button></div>';
     const video = $("motionit-preview"), scrub = $("motionit-scrub"), timecode = $("motionit-timecode");
@@ -343,10 +343,17 @@ async function pollOnce(id) {
   renderTask(task);
 }
 function startPolling(id) {
-  if (pollTimer) clearInterval(pollTimer);
-  pollTimer = setInterval(() => pollOnce(id).catch(error => setText("motionit-error", error.message)), 1600);
+  if (pollTimer) clearTimeout(pollTimer);
+  const schedule = () => {
+    if (!activeTask || activeTask.id !== id || ["completed","cancelled","failed"].includes(activeTask.status)) return;
+    pollTimer = setTimeout(async () => {
+      try { await pollOnce(id); }
+      catch (error) { setText("motionit-error", error.message); schedule(); }
+    }, 650);
+  };
+  schedule();
 }
-function stopPolling() { if (pollTimer) clearInterval(pollTimer); pollTimer = null; }
+function stopPolling() { if (pollTimer) clearTimeout(pollTimer); pollTimer = null; }
 
 async function submitTask() {
   const prompt = $("motionit-input").value.trim();
