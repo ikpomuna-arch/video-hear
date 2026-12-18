@@ -215,7 +215,7 @@ def _task(tid):
     if not r: c.close(); return None
     x=dict(r)
     x["attachments"]=[dict(a) for a in c.execute("SELECT id,filename,mime_type,size_bytes FROM motionit_attachments WHERE task_id=? ORDER BY created_at",(tid,)).fetchall()]
-    x["events"]=[dict(a) for a in c.execute("SELECT id,kind,title,message,stage,progress,created_at FROM motionit_events WHERE task_id=? ORDER BY id DESC LIMIT 100",(tid,)).fetchall()][::-1]
+    x["events"]=[dict(a) for a in c.execute("SELECT id,kind,title,message,stage,progress,created_at FROM motionit_events WHERE task_id=? ORDER BY id DESC LIMIT 1000",(tid,)).fetchall()][::-1]
     c.close()
     try: x["plan"]=json.loads(x.get("plan_json") or "null")
     except Exception: x["plan"]=None
@@ -733,11 +733,18 @@ def _production_worker(tid):
                 for i,item in enumerate(plan.get("assets") or []):
                     if item.get("kind")=="image" and item.get("prompt"):
                         futures[f"image{i}"]=pool.submit(_image_mcp,item["prompt"],assets/f"generated-{i+1:02d}.png",plan["width"],plan["height"])
+            branch_labels = {"voice":"Generating voiceover with Kokoro","music":"Composing original soundtrack"}
+            for name in futures:
+                label = branch_labels.get(name, "Generating requested image asset " + name.replace("image", ""))
+                _push(tid,"asset",label + " started","Motionit started this independent production branch using the approved creative direction.","parallel_production",22)
             for name,future in futures.items():
+                label = branch_labels.get(name, "Generating requested image asset " + name.replace("image", ""))
                 try:
                     future.result()
+                    _push(tid,"asset",label + " complete","The production branch finished and its output is ready for composition.","parallel_production",38)
                 except Exception as exc:
                     log.warning("Motionit optional production branch %s failed: %s",name,str(exc)[:350])
+                    _push(tid,"warning",label + " unavailable","This optional asset branch did not complete: " + str(exc)[:420],"parallel_production",38)
                 _cancel_check(tid)
         # Add generated image assets to the exact project paths passed to the creative coder.
         for path in sorted(assets.glob("generated-*.png")):
@@ -747,7 +754,9 @@ def _production_worker(tid):
         if (assets/"soundtrack.wav").is_file(): audio.append("assets/soundtrack.wav")
         _push(tid,"stage","Writing HTML and GSAP scenes","The creative coding branch is authoring the approved scenes, animation timelines and audio lanes.","html_gsap",42)
         # HTML authoring starts after the independent asset branches, so every local asset path is known.
+        _push(tid,"stage","Writing the composition source","The local AI coding pass is creating the HTML scene structure, motion choreography, typography and timed transitions.","html_gsap",44)
         code=_author_html(owner,t,plan,folder,refs,audio)
+        _push(tid,"submessage","AI composition source received","Motionit received the generated scene source and is sanitizing it, checking media references and enforcing local runtime assets.","html_gsap",52)
         _cancel_check(tid)
         code=_clean_html(code,plan,audio)
         # Use the bundled local GSAP copy if the model attempted to add a CDN script.
@@ -767,11 +776,13 @@ def _production_worker(tid):
         render_candidate=folder/"motionit-next.mp4"
         render_candidate.unlink(missing_ok=True)
         _render(tid,folder,render_candidate)
+        _push(tid,"submessage","First render captured","The first MP4 candidate has been encoded. Motionit is moving into frame-by-frame visual review.","rendering",86)
         _cancel_check(tid)
         review={"approved":False,"issues":[],"revision_instructions":""}
         for qc_round in range(2):
             _push(tid,"stage","Reviewing the cut","Motionit is inspecting sampled frames from the actual render against the approved storyboard.","quality_check",88+qc_round*4)
             try:
+                _push(tid,"submessage","Inspecting rendered frames","The visual reviewer is sampling the rendered MP4 and comparing it with the approved storyboard and creative direction.","quality_check",89+qc_round*4)
                 review=_review_render(owner,tid,render_candidate,plan)
             except Exception as review_error:
                 log.warning("Motionit visual review unavailable for %s: %s",tid,str(review_error)[:500])
@@ -796,7 +807,9 @@ def _production_worker(tid):
             raise RuntimeError("The new video version did not render successfully.")
         os.replace(render_candidate,out)
         _push(tid,"stage","Preparing editable project","Packaging the HTML composition, GSAP source, media assets and MP4 into an editable project archive.","quality_check",97)
+        _push(tid,"submessage","Packaging editable source","The HTML composition, GSAP timeline, generated media and production metadata are being assembled into the editable project archive.","quality_check",98)
         _package_project(folder,plan,tid,review)
+        _push(tid,"submessage","Checking final MP4 integrity","Motionit is verifying the exported video duration and file size before marking this project complete.","quality_check",99)
         probe=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration,size","-of","json",str(out)],capture_output=True,text=True,timeout=25,check=True)
         meta=json.loads(probe.stdout).get("format",{})
         if int(meta.get("size") or 0)<1024: raise RuntimeError("The MP4 output is too small.")
