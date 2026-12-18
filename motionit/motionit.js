@@ -63,7 +63,7 @@ function addAttachments(files) {
 
 function updateSkillList() {
   mentionItems = [];
-  builtins.forEach(s => mentionItems.push({ id:s.id, name:s.name, enabled:s.selected, builtin:true }));
+  // Keyboard @ suggestions are reserved for user-connected MCP plugins.
   skills.forEach(s => mentionItems.push({ id:s.id, name:s.name, enabled:s.enabled, builtin:false }));
   const root = $("motionit-skills-list");
   const html = [];
