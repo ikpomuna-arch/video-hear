@@ -390,7 +390,7 @@ def _image_mcp(prompt,path,width=1024,height=1024):
                 candidates.append((mime,base64.b64decode(data)))
         elif kind=="text":
             candidates.append(("text",str(getattr(item,"text","") or "").encode("utf-8")))
-    structured=getattr(result,"structuredContent",None)
+    structured=getattr(result,"structuredContent",None) or getattr(result,"structured_content",None) or getattr(result,"data",None)
     if structured: candidates.append(("json",json.dumps(structured).encode("utf-8")))
     for mime,data in candidates:
         if mime.startswith("image/") and data:
