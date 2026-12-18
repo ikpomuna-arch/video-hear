@@ -193,21 +193,11 @@ window.motionitNavigate = setPane;
 window.motionitOpenSettings = () => { $("motionit-settings").hidden = !$("motionit-settings").hidden; };
 
 async function saveModelKey() {
-  const key = $("motionit-model-key").value.trim();
-  if (key.length < 20) { setText("motionit-settings-message", "Enter a valid DeepInfra API key."); return; }
-  const button = $("motionit-save-key");
-  button.disabled = true; button.textContent = "Saving…";
   try {
-    await callApi("/api/motionit/settings/model-key", {
-      method: "POST", body: JSON.stringify({ api_key: key })
-    });
-    $("motionit-model-key").value = "";
+    const status = await callApi("/api/motionit/settings");
     settings.configured = true;
-    $("motionit-config-banner").hidden = true;
-    $("motionit-settings").hidden = true;
-    setText("motionit-settings-message", "Model key saved encrypted for this workspace.");
+    setText("motionit-settings-message", "Motionit runs " + status.model + " locally inside Modal. No external model API key is required.");
   } catch (error) { setText("motionit-settings-message", error.message); }
-  finally { button.disabled = false; button.textContent = "Save model key"; }
 }
 window.motionitSaveModelKey = saveModelKey;
 
