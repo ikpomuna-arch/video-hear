@@ -238,7 +238,10 @@ def _task(tid):
     x["attachments"]=[dict(a) for a in c.execute("SELECT id,filename,mime_type,size_bytes FROM motionit_attachments WHERE task_id=? ORDER BY created_at",(tid,)).fetchall()]
     x["events"]=[dict(a) for a in c.execute("SELECT id,kind,title,message,stage,progress,created_at FROM motionit_events WHERE task_id=? ORDER BY id DESC LIMIT 1000",(tid,)).fetchall()][::-1]
     x["conversation_messages"]=[]
+    x["conversation_title"]=""
     if x.get("conversation_id"):
+        convo=c.execute("SELECT title FROM motionit_conversations WHERE id=?",(x["conversation_id"],)).fetchone()
+        x["conversation_title"]=str(convo["title"] or "") if convo else ""
         x["conversation_messages"]=[dict(a) for a in c.execute(
             """SELECT m.id,m.task_id,m.role,m.content,m.attachments_json,m.created_at,
                       COALESCE(r.liked,0) AS liked, t.status AS task_status, t.intent AS task_intent
@@ -252,7 +255,7 @@ def _task(tid):
     c.close()
     try: x["plan"]=json.loads(x.get("plan_json") or "null")
     except Exception: x["plan"]=None
-    x["project_title"]=str((x.get("plan") or {}).get("title") or "New project")
+    x["project_title"]=str((x.get("plan") or {}).get("title") or x.get("conversation_title") or "New chat")
     x.pop("plan_json",None)
     x["progress"]=round(float(x.get("progress") or 0),1)
     p=Path(x.get("output_path") or "")
