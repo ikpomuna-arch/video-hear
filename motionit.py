@@ -21,6 +21,7 @@ MODEL_SERVER = os.getenv("MOTIONIT_MODEL_SERVER", "/usr/local/bin/llama-server")
 MODEL_PORT = int(os.getenv("MOTIONIT_MODEL_PORT", "8001"))
 MODEL_PROCESS = None
 MODEL_SERVER_LOCK = __import__("threading").Lock()
+MODEL_LOG_PATH = DATA/"logs"/"llama-server.log"
 MAX_FILES, MAX_FILE, MAX_TOTAL = 20, 100 * 1024 * 1024, 500 * 1024 * 1024
 IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"}
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".mpeg", ".mpg", ".3gp"}
@@ -127,15 +128,21 @@ def _ensure_model_server():
             env.setdefault("HF_HOME",str(DATA/"huggingface"))
             env.setdefault("HUGGINGFACE_HUB_CACHE",str(DATA/"huggingface"/"hub"))
             Path(env["HF_HOME"]).mkdir(parents=True,exist_ok=True)
+            MODEL_LOG_PATH.parent.mkdir(parents=True,exist_ok=True)
             command=[str(binary),"-hf",MODEL,"--host","127.0.0.1","--port",str(MODEL_PORT),
                      "--ctx-size",os.getenv("MOTIONIT_CONTEXT_SIZE","8192"),"--parallel","1",
                      "--n-gpu-layers","0","--jinja","--log-timestamps"]
             log.info("Starting local GGUF model server: %s", " ".join(command))
-            MODEL_PROCESS=subprocess.Popen(command,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.STDOUT)
+            with MODEL_LOG_PATH.open("ab") as model_log:
+                MODEL_PROCESS=subprocess.Popen(command,env=env,stdout=model_log,stderr=subprocess.STDOUT)
     deadline=time.time()+300
     while time.time()<deadline:
         if MODEL_PROCESS is not None and MODEL_PROCESS.poll() is not None:
-            raise RuntimeError("The local GGUF model server exited during startup. Check Modal logs for llama.cpp diagnostics.")
+            try:
+                details=MODEL_LOG_PATH.read_text(errors="replace")[-1800:]
+            except Exception:
+                details="No local model log was available."
+            raise RuntimeError("The local GGUF model server exited during startup. "+details[-1400:])
         try:
             response=requests.get(f"http://127.0.0.1:{MODEL_PORT}/health",timeout=3)
             if response.status_code==200:
