@@ -324,7 +324,7 @@ def _kokoro():
 
 def _speak(path,text,voice="af_bella"):
     if not str(text).strip(): return None
-    samples,rate=_kokoro().create(str(text)[:8000],voice=voice,speed=1.0)
+    samples,rate=_kokoro().create(str(text)[:8000],voice=voice,speed=1.0,lang="en-us")
     sf.write(str(path),samples,rate)
     return path
 
