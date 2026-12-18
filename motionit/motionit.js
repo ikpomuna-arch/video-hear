@@ -32,6 +32,10 @@ function renderChat(task) {
   let html = '<article class="mi-chat-message mi-chat-user"><div class="mi-chat-avatar">YOU</div><div class="mi-chat-message-body"><div class="mi-chat-author">You</div><p>' + esc(userText) + '</p>' +
     (attachmentsText ? '<small class="mi-chat-attachments"><i class="ph ph-paperclip"></i> ' + esc(attachmentsText) + '</small>' : '') + '</div></article>';
   (task.events || []).forEach(event => {
+    if (event.kind === "revision") {
+      html += '<article class="mi-chat-message mi-chat-user"><div class="mi-chat-avatar">YOU</div><div class="mi-chat-message-body"><div class="mi-chat-author">You · Project edit</div><p>' + esc(event.message || "") + '</p></div></article>';
+      return;
+    }
     const isError = event.kind === "error";
     const isRename = event.kind === "rename";
     html += '<article class="mi-chat-message mi-chat-assistant ' + (isError ? 'is-error' : '') + '"><div class="mi-chat-avatar">AI</div><div class="mi-chat-message-body"><div class="mi-chat-author">Motionit' +
