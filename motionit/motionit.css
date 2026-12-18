@@ -727,3 +727,20 @@ body.motionit-claude-mode .mi-mention-menu button:hover{background:#f0f1ec}
   body.motionit-claude-mode .mi-thinking-spinner{animation:none}
   body.motionit-claude-mode .mi-chat-message{animation:none}
 }
+
+/* Hide the generic dashboard header and usage widgets while Motionit is the active workspace. */
+body.motionit-claude-mode #dashboard>.hero,
+body.motionit-claude-mode #dashboard>#usageCards{display:none!important}
+body.motionit-claude-mode #dashboard{min-height:100dvh}
+body.motionit-claude-mode #dashboard>#tab-motionit{margin-top:0!important}
+body.motionit-claude-mode .mi-chat-mode .mi-plan-actions{background:#fafaf8}
+body.motionit-claude-mode .mi-chat-mode .mi-plan-actions .mi-cancel{
+  color:#4e5249;border-color:#dedfd8;background:#fff
+}
+body.motionit-claude-mode .mi-chat-mode .mi-revise input{
+  background:#fff;border-color:#dedfd8;color:#30322d
+}
+body.motionit-claude-mode .mi-chat-mode .mi-revise label{color:#62665d}
+body.motionit-claude-mode .mi-chat-mode .mi-revise button{
+  background:#edf2ea;border-color:#dbe4d8;color:#45624a
+}
