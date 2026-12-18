@@ -919,8 +919,8 @@ def register_motionit(app,mcp):
             try: annotation_bytes=base64.b64decode(annotation,validate=True)
             except Exception: raise HTTPException(400,"The frame annotation could not be decoded.")
             if len(annotation_bytes)>8*1024*1024: raise HTTPException(413,"Frame annotations must be 8 MB or smaller.")
-            if not annotation_bytes.startswith(b"\\x89PNG\\r\\n\\x1a\\n"): raise HTTPException(415,"Frame annotation must be a PNG image.")
-            message += "\\n\\nThe user also drew a visual annotation on the current video frame. Treat the attached frame-annotation.png as explicit visual edit guidance and apply the marked change to that moment."
+            if not annotation_bytes.startswith(b"\x89PNG\r\n\x1a\n"): raise HTTPException(415,"Frame annotation must be a PNG image.")
+            message += "\n\nThe user also drew a visual annotation on the current video frame. Treat the attached frame-annotation.png as explicit visual edit guidance and apply the marked change to that moment."
         new_id=uuid.uuid4().hex; folder=ROOT/new_id; att=folder/"attachments"; att.mkdir(parents=True,exist_ok=True)
         c=db()
         try:
