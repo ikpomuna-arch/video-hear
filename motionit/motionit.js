@@ -440,6 +440,7 @@ function init() {
     $("motionit-result").hidden = true; $("motionit-input").focus();
   });
   $("motionit-add-skill").addEventListener("click", addSkill);
+  document.querySelectorAll(".mi-nav button[data-mi-tab]").forEach(button => button.addEventListener("click", () => setPane(button.dataset.miTab)));
   $("motionit-save-key").addEventListener("click", saveModelKey);
   document.addEventListener("click", handleClick);
   Promise.resolve().then(initWorkspace).catch(error => setText("motionit-error", error.message));
