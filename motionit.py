@@ -197,7 +197,7 @@ def _task(tid):
     x.pop("plan_json",None)
     x["progress"]=round(float(x.get("progress") or 0),1)
     p=Path(x.get("output_path") or "")
-    x["download_available"]=x["status"]=="completed" and p.is_file()
+    x["download_available"]=p.is_file()
     x["download_url"]=f"/api/motionit/tasks/{tid}/download" if x["download_available"] else None
     return x
 
@@ -988,13 +988,13 @@ def register_motionit(app,mcp):
     async def download_project(tid:str,req:Request,resp:Response):
         owner=_owner(req,resp); t=_owned(tid,owner)
         path=ROOT/tid/"motionit-editable-project.zip"
-        if t["status"]!="completed" or not path.is_file(): raise HTTPException(404,"The editable project is not ready.")
+        if not path.is_file(): raise HTTPException(404,"The editable project is not ready.")
         return FileResponse(path,media_type="application/zip",filename="motionit-editable-project.zip")
 
     @app.get("/api/motionit/tasks/{tid}/download")
     async def download(tid:str,req:Request,resp:Response):
         owner=_owner(req,resp); t=_owned(tid,owner); path=Path(t.get("output_path") or "")
-        if t["status"]!="completed" or not path.is_file(): raise HTTPException(404,"The Motionit video is not ready.")
+        if not path.is_file(): raise HTTPException(404,"The Motionit video is not ready.")
         try: path.resolve().relative_to((ROOT/tid).resolve())
         except ValueError: raise HTTPException(403,"Invalid output path.")
         return FileResponse(path,media_type="video/mp4",filename=t.get("output_name") or "motionit.mp4")
