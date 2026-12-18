@@ -1,101 +1,73 @@
-# syntax=docker/dockerfile:1
-# Video Hear — durable jobs, reconnectable REST/MCP polling, quota enforcement,
-# and verified Stripe/Paystack subscription execution.
-# One Dockerfile contains the complete application.
+# Video Hear + Motionit production runtime.
+FROM public.ecr.aws/docker/library/python:3.11-slim
+ENV PYTHONUNBUFFERED=1 \
+    PORT=8000 \
+    WHISPER_MODEL=small \
+    WHISPER_DEVICE=cpu \
+    DATA_DIR=/data \
+    DATABASE_PATH=/data/video_hear.db \
+    JOBS_DIR=/data/jobs \
+    TMP_DIR=/data/tmp \
+    JOB_MAX_ATTEMPTS=3 \
+    ALLOW_DEMO_BILLING=false \
+    MOTIONIT_MODEL=Qwen/Qwen3.8-27B \
+    KOKORO_MODEL_PATH=/app/models/kokoro-v1.0.int8.onnx \
+    KOKORO_VOICES_PATH=/app/models/voices-v1.0.bin
 
-# Build-time-only conversion of the small CC-BY watermark detector to ONNX.
-# PyTorch/Ultralytics are not copied into the production image.
-FROM python:3.11-slim AS watermark-model-build
-ENV DEBIAN_FRONTEND=noninteractive OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl libgomp1 libgl1 libglib2.0-0 \
+    ffmpeg ca-certificates curl gnupg fonts-inter libgomp1 espeak-ng libespeak-ng1 \
+    libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 \
+    libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 \
+    libpango-1.0-0 libcairo2 libatspi2.0-0 libgtk-3-0 libx11-xcb1 libxcb-dri3-0 \
+    && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+    && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/*
-RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
-    "torch==2.5.1+cpu" "torchvision==0.20.1+cpu"
-RUN pip install --no-cache-dir "numpy==1.26.4"
-RUN pip install --no-cache-dir "ultralytics==8.3.0" "onnx==1.17.0" "onnxruntime==1.20.1"
-RUN mkdir -p /models \
+
+WORKDIR /app
+RUN mkdir -p /app/models /app/static/motionit /app/motionit
+COPY motionit/package.json /app/motionit/package.json
+WORKDIR /app/motionit
+RUN npm install --omit=dev \
+    && npx hyperframes browser ensure
+WORKDIR /app
+COPY motionit/render.mjs /app/motionit/render.mjs
+COPY motionit.py /app/motionit.py
+COPY motionit/motionit.css /app/static/motionit/motionit.css
+COPY motionit/motionit.js /app/static/motionit/motionit.js
+RUN curl -fL --retry 4 --retry-delay 2 \
+      https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/kokoro-v1.0.int8.onnx \
+      -o /app/models/kokoro-v1.0.int8.onnx \
     && curl -fL --retry 4 --retry-delay 2 \
-       https://huggingface.co/mnemic/watermarks_yolov8/resolve/main/watermarks_s_yolov8_v1.pt \
-       -o /models/watermark_detector.pt \
-    && echo "234f6ab07701dcc45127758b2e111e6c288f2fdcf6c96438ec508297b4264a49  /models/watermark_detector.pt" | sha256sum -c - \
-    && curl -fL --retry 4 --retry-delay 2 \
-       https://huggingface.co/andraniksargsyan/migan/resolve/1538c135034b8cfe7a8472f34d09c8a5a45b17a7/migan_pipeline_v2.onnx \
-       -o /models/migan_pipeline_v2.onnx \
-    && echo "6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b  /models/migan_pipeline_v2.onnx" | sha256sum -c - \
-    && cat > /models/WATERMARK-MODEL-NOTICES.txt <<'NOTICE_EOF'
-Watermark detection model:
-  mnemic/watermarks_yolov8, watermarks_s_yolov8_v1.pt
-  License: Creative Commons Attribution 4.0 International (CC BY 4.0)
-  Original weights are converted to ONNX for CPU inference in Video Hear.
-  Source: https://huggingface.co/mnemic/watermarks_yolov8
-  License: https://creativecommons.org/licenses/by/4.0/
+      https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin \
+      -o /app/models/voices-v1.0.bin \
+    && test "$(stat -c%s /app/models/kokoro-v1.0.int8.onnx)" -gt 100000000 \
+    && test "$(stat -c%s /app/models/voices-v1.0.bin)" -gt 10000000
 
-Inpainting model:
-  MI-GAN, migan_pipeline_v2.onnx, Picsart AI Research
-  Source: https://huggingface.co/andraniksargsyan/migan
-  Algorithm: MI-GAN: A Simple Baseline for Image Inpainting on Mobile Devices.
+RUN pip install --no-cache-dir \
+    "fastapi>=0.115,<1" \
+    "uvicorn[standard]>=0.30,<1" \
+    "fastmcp>=2.0,<3" \
+    "faster-whisper>=1.0" \
+    "yt-dlp[default]==2026.12.06" \
+    "python-multipart>=0.0.9" \
+    "pydantic>=2.6,<3" \
+    "requests>=2.31" \
+    "numpy>=1.26,<2" \
+    "onnxruntime==1.20.1" \
+    "librosa>=0.10" \
+    "soundfile>=0.12" \
+    "openai>=1.30" \
+    "PyJWT>=2.8" \
+    "bcrypt>=4.1" \
+    "stripe>=8" \
+    "cryptography>=42,<46" \
+    "kokoro-onnx>=0.3.8,<1"
 
-MIT License
-
-Copyright (c) 2024 Picsart AI Research (PAIR)
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-NOTICE_EOF
-RUN python - <<'PY'
-from pathlib import Path
-import onnxruntime as ort
-from ultralytics import YOLO
-
-model = YOLO("/models/watermark_detector.pt")
-exported = Path(model.export(format="onnx", imgsz=640, opset=17,
-                              simplify=False, dynamic=False, half=False, device="cpu"))
-target = Path("/models/watermark_detector.onnx")
-if exported != target:
-    exported.replace(target)
-
-options = ort.SessionOptions()
-options.intra_op_num_threads = 1
-options.inter_op_num_threads = 1
-detector = ort.InferenceSession(str(target), sess_options=options, providers=["CPUExecutionProvider"])
-inp = detector.get_inputs()[0]
-assert len(inp.shape) == 4 and inp.shape[1] == 3, (inp.name, inp.shape)
-shape = [1, 3, 640, 640]
-out = detector.run(None, {inp.name: __import__("numpy").zeros(shape, dtype="float32")})
-assert out and out[0].ndim == 3, [x.shape for x in out]
-
-inpaint = ort.InferenceSession("/models/migan_pipeline_v2.onnx",
-                               sess_options=options, providers=["CPUExecutionProvider"])
-names = {item.name for item in inpaint.get_inputs()}
-assert {"image", "mask"}.issubset(names), names
-import numpy as np
-image = np.full((1, 3, 512, 512), 128, dtype=np.uint8)
-mask = np.full((1, 1, 512, 512), 255, dtype=np.uint8)
-mask[:, :, 220:292, 220:292] = 0
-inpainted = inpaint.run(None, {"image": image, "mask": mask})[0]
-assert inpainted.shape == image.shape, (inpainted.shape, image.shape)
-assert inpainted.dtype == image.dtype, (inpainted.dtype, image.dtype)
-print("Watermark AI models passed ONNX CPU inference smoke checks.")
-print("Detector output:", out[0].shape)
-print("Inpainting output:", inpainted.shape)
-print("Inpainting inputs:", [(x.name, x.type, x.shape) for x in inpaint.get_inputs()])
-PY
+RUN mkdir -p /app/static/fonts \
+    && cp /usr/share/fonts/opentype/inter/Inter-Regular.otf /app/static/fonts/inter-regular.otf \
+    && cp /usr/share/fonts/opentype/inter/Inter-Medium.otf /app/static/fonts/inter-medium.otf \
+    && cp /usr/share/fonts/opentype/inter/Inter-SemiBold.otf /app/static/fonts/inter-semibold.otf \
+    && cp /usr/share/fonts/opentype/inter/Inter-Bold.otf /app/static/fonts/inter-bold.otf
 
 FROM public.ecr.aws/docker/library/python:3.11-slim
 
@@ -180,6 +152,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from fastmcp import FastMCP
+from motionit import register_motionit, motionit_worker_loop
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -197,9 +170,8 @@ DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
 DB_PATH = Path(os.getenv("DATABASE_PATH", str(DATA_DIR / "video_hear.db")))
 JOBS_DIR = Path(os.getenv("JOBS_DIR", str(DATA_DIR / "jobs")))
 TMP_DIR = Path(os.getenv("TMP_DIR", str(DATA_DIR / "tmp")))
-WATERMARK_DIR = JOBS_DIR / "watermark"
 IMAGE_DIR = JOBS_DIR / "images"
-for directory in (DB_PATH.parent, JOBS_DIR, TMP_DIR, WATERMARK_DIR, IMAGE_DIR):
+for directory in (DB_PATH.parent, JOBS_DIR, TMP_DIR, IMAGE_DIR):
     directory.mkdir(parents=True, exist_ok=True)
 
 WHISPER_MODEL_NAME = os.getenv("WHISPER_MODEL", "small")
@@ -252,9 +224,6 @@ GEO_CACHE = {}
 GEO_CACHE_LOCK = threading.Lock()
 GEO_CACHE_TTL = 3600
 WHISPER_MODEL = None
-WATERMARK_AI_LOCK = threading.Lock()
-WATERMARK_DETECTOR_SESSION = None
-WATERMARK_INPAINTER_SESSION = None
 
 
 # ---------------------------------------------------------------------------
@@ -401,18 +370,7 @@ def init_db():
             PRIMARY KEY(provider, plan_id, amount, currency, key_fingerprint)
         )
     """)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS watermark_jobs (
-            id TEXT PRIMARY KEY, user_id TEXT NOT NULL, status TEXT NOT NULL,
-            input_path TEXT, output_path TEXT, filename TEXT, masks_json TEXT NOT NULL,
-            duration REAL DEFAULT 0, width INTEGER DEFAULT 0, height INTEGER DEFAULT 0,
-            progress REAL DEFAULT 0, progress_message TEXT DEFAULT 'Waiting for a worker',
-            error TEXT, cancel_requested INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0,
-            created_at REAL NOT NULL, updated_at REAL NOT NULL, started_at REAL, completed_at REAL,
-            quota_consumed INTEGER DEFAULT 0
-        )
-    """)
-    ensure_columns(conn, "watermark_jobs", {"quota_consumed": "INTEGER DEFAULT 0"})
+    conn.execute("DROP TABLE IF EXISTS watermark_jobs")
     conn.execute("""CREATE TABLE IF NOT EXISTS image_retrievals (
         id TEXT PRIMARY KEY, user_id TEXT NOT NULL, source_url TEXT NOT NULL,
         image_url TEXT NOT NULL, file_path TEXT NOT NULL, filename TEXT NOT NULL,
@@ -420,8 +378,6 @@ def init_db():
     )""")
     ensure_columns(conn, "image_retrievals", {"sha256": "TEXT"})
     conn.execute("CREATE INDEX IF NOT EXISTS idx_image_user_created ON image_retrievals(user_id, created_at DESC)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_watermark_user_created ON watermark_jobs(user_id, created_at DESC)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_watermark_queue ON watermark_jobs(status, created_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_user_created ON jobs(user_id, created_at DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(status, created_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_keys_hash ON api_keys(key_hash)")
@@ -592,681 +548,6 @@ def usage_snapshot(user_id):
         "api_key_limit": plan["api_keys"],
         "prices": {"usd_month": plan["price_usd"], "ngn_month": plan["price_ngn"]},
     }
-
-
-def watermark_usage_snapshot(user):
-    plan_id = user_plan(user)
-    now = datetime.now(timezone.utc)
-    if plan_id == "free":
-        period_start = datetime(now.year, now.month, now.day, tzinfo=timezone.utc).timestamp()
-        limit, period, reset_label = 1, "UTC day", "tomorrow at 00:00 UTC"
-    else:
-        period_start = month_start_timestamp()
-        limit, period, reset_label = int(PLANS[plan_id]["videos_per_month"]), "UTC month", "the first day of next month (UTC)"
-    conn = get_db()
-    used = conn.execute(
-        """SELECT COUNT(*) AS n FROM watermark_jobs WHERE user_id=? AND created_at>=?
-           AND (quota_consumed=1 OR status IN ('uploading','queued','processing'))""",
-        (user["id"], period_start),
-    ).fetchone()["n"]
-    active = conn.execute(
-        "SELECT COUNT(*) AS n FROM watermark_jobs WHERE user_id=? AND status IN ('uploading','queued','processing')",
-        (user["id"],),
-    ).fetchone()["n"]
-    conn.close()
-    return {"plan": plan_id, "used": int(used), "limit": limit, "remaining": max(0, limit-int(used)),
-            "active": int(active), "period": period, "reset_label": reset_label}
-
-
-def reserve_watermark_job(user, masks):
-    plan_id, now = user_plan(user), time.time()
-    current = datetime.fromtimestamp(now, timezone.utc)
-    if plan_id == "free":
-        period_start, limit = datetime(current.year, current.month, current.day, tzinfo=timezone.utc).timestamp(), 1
-    else:
-        period_start, limit = month_start_timestamp(), int(PLANS[plan_id]["videos_per_month"])
-    max_active, job_id = int(PLANS[plan_id]["concurrent_jobs"]), str(uuid.uuid4())
-    conn = get_db()
-    conn.execute("BEGIN IMMEDIATE")
-    used = conn.execute(
-        """SELECT COUNT(*) AS n FROM watermark_jobs WHERE user_id=? AND created_at>=?
-           AND (quota_consumed=1 OR status IN ('uploading','queued','processing'))""",
-        (user["id"], period_start),
-    ).fetchone()["n"]
-    active = conn.execute(
-        "SELECT COUNT(*) AS n FROM watermark_jobs WHERE user_id=? AND status IN ('uploading','queued','processing')",
-        (user["id"],),
-    ).fetchone()["n"]
-    if int(used) >= limit:
-        conn.rollback()
-        conn.close()
-        period_label = "per day" if plan_id == "free" else "per month"
-        raise HTTPException(402, f"Watermark removal limit reached ({limit} {period_label} on your {PLANS[plan_id]['name']} plan).")
-    if int(active) >= max_active:
-        conn.rollback()
-        conn.close()
-        raise HTTPException(429, f"Your {PLANS[plan_id]['name']} plan allows {max_active} active media job(s). Wait for one to finish.")
-    conn.execute(
-        """INSERT INTO watermark_jobs (id,user_id,status,masks_json,created_at,updated_at,progress,progress_message)
-           VALUES (?,?,?,?,?,?,0,'Receiving video upload')""",
-        (job_id, user["id"], "uploading", json.dumps(masks), now, now),
-    )
-    conn.commit()
-    conn.close()
-    return job_id
-
-
-def parse_watermark_masks(raw_masks):
-    try:
-        items = json.loads(raw_masks)
-    except Exception:
-        raise HTTPException(400, "Watermark areas are invalid. Draw the areas again and retry.")
-    if not isinstance(items, list) or not items or len(items) > 20:
-        raise HTTPException(400, "Mark between 1 and 20 watermark areas.")
-    clean = []
-    for item in items:
-        if not isinstance(item, dict):
-            raise HTTPException(400, "A watermark area is invalid.")
-        try:
-            x, y, w, h = (float(item[key]) for key in ("x", "y", "w", "h"))
-        except (KeyError, TypeError, ValueError):
-            raise HTTPException(400, "A watermark area is invalid.")
-        if not all(math.isfinite(v) for v in (x, y, w, h)):
-            raise HTTPException(400, "A watermark area contains invalid coordinates.")
-        if x < 0 or y < 0 or w <= 0 or h <= 0 or x+w > 1.00001 or y+h > 1.00001:
-            raise HTTPException(400, "A watermark area must stay inside the video preview.")
-        if w < 0.004 or h < 0.004:
-            raise HTTPException(400, "Each watermark area must be larger. Draw around the full visible mark.")
-        clean.append({"x": x, "y": y, "w": w, "h": h})
-    return clean
-
-
-def probe_watermark_video(path):
-    try:
-        result = subprocess.run(
-            ["ffprobe","-v","error","-select_streams","v:0",
-             "-show_entries","stream=width,height:format=duration","-of","json",str(path)],
-            capture_output=True,text=True,timeout=45,check=True,
-        )
-        payload = json.loads(result.stdout or "{}")
-        streams = payload.get("streams") or []
-        if not streams:
-            raise RuntimeError("The uploaded file does not contain a video stream.")
-        width, height = int(streams[0].get("width") or 0), int(streams[0].get("height") or 0)
-        duration = float((payload.get("format") or {}).get("duration") or streams[0].get("duration") or 0)
-        if width < 16 or height < 16 or duration <= 0:
-            raise RuntimeError("Video dimensions or duration could not be read.")
-        return width, height, duration
-    except subprocess.TimeoutExpired:
-        raise RuntimeError("The uploaded video took too long to inspect.")
-    except subprocess.CalledProcessError:
-        raise RuntimeError("Video inspection failed. Upload a standard MP4, MOV, MKV or WebM video.")
-    except (ValueError, KeyError, TypeError):
-        raise RuntimeError("Video metadata could not be read.")
-
-
-def update_watermark_job(job_id, **fields):
-    allowed = {"status","input_path","output_path","filename","duration","width","height","progress",
-               "progress_message","error","cancel_requested","attempts","started_at","completed_at","quota_consumed"}
-    fields = {key:value for key,value in fields.items() if key in allowed}
-    if not fields:
-        return
-    fields["updated_at"] = time.time()
-    assignments = ", ".join(key+"=?" for key in fields)
-    conn = get_db()
-    conn.execute("UPDATE watermark_jobs SET "+assignments+" WHERE id=?", (*fields.values(),job_id))
-    conn.commit()
-    conn.close()
-
-
-def watermark_job_payload(row):
-    item = dict(row)
-    output_path = Path(item.get("output_path") or "")
-    try:
-        output_path.resolve().relative_to(WATERMARK_DIR.resolve())
-        available = bool(output_path.is_file())
-    except (ValueError,OSError):
-        available = False
-    return {"job_id":item["id"],"filename":item.get("filename") or "video","status":item["status"],
-            "progress":100.0 if item["status"]=="completed" and available else round(float(item.get("progress") or 0),1),
-            "progress_message":item.get("progress_message") or "","error":item.get("error"),
-            "download_available":available,"created_at":item.get("created_at"),
-            "completed_at":item.get("completed_at"),"duration":round(float(item.get("duration") or 0),2)}
-
-
-def check_watermark_cancelled(job_id):
-    conn = get_db()
-    row = conn.execute("SELECT status,cancel_requested FROM watermark_jobs WHERE id=?",(job_id,)).fetchone()
-    conn.close()
-    if not row or row["status"]=="cancelled" or int(row["cancel_requested"] or 0):
-        raise JobCancelled("Watermark removal was cancelled.")
-
-
-def claim_next_watermark_job():
-    conn = get_db()
-    conn.execute("BEGIN IMMEDIATE")
-    row = conn.execute("SELECT id FROM watermark_jobs WHERE status='queued' ORDER BY created_at ASC LIMIT 1").fetchone()
-    if not row:
-        conn.commit()
-        conn.close()
-        return None
-    job_id, now = row["id"], time.time()
-    conn.execute(
-        """UPDATE watermark_jobs SET status='processing',progress=2,
-           progress_message='Preparing video reconstruction',started_at=COALESCE(started_at,?),updated_at=?,
-           attempts=COALESCE(attempts,0)+1 WHERE id=? AND status='queued'""",
-        (now,now,job_id),
-    )
-    changed = conn.execute("SELECT changes()").fetchone()[0]
-    conn.commit()
-    conn.close()
-    return job_id if changed else None
-
-
-def recover_interrupted_watermark_jobs():
-    conn = get_db()
-    rows = conn.execute("SELECT id,status,input_path,attempts,cancel_requested FROM watermark_jobs WHERE status IN ('uploading','processing')").fetchall()
-    for row in rows:
-        if int(row["cancel_requested"] or 0):
-            conn.execute("UPDATE watermark_jobs SET status='cancelled',progress_message='Cancelled',completed_at=?,updated_at=? WHERE id=?",
-                         (time.time(),time.time(),row["id"]))
-        elif row["status"]=="processing" and row["input_path"] and Path(row["input_path"]).is_file() and int(row["attempts"] or 0)<3:
-            conn.execute("UPDATE watermark_jobs SET status='queued',progress_message='Requeued after service restart',updated_at=? WHERE id=?",
-                         (time.time(),row["id"]))
-        else:
-            conn.execute("UPDATE watermark_jobs SET status='failed',error='The upload or processing was interrupted. Please upload the video again.',progress_message='Processing failed',completed_at=?,updated_at=? WHERE id=?",
-                         (time.time(),time.time(),row["id"]))
-    conn.commit()
-    conn.close()
-    if rows:
-        log.warning("Recovered %s interrupted watermark removal job(s).",len(rows))
-
-
-def load_watermark_ai_models():
-    """Load the small local ONNX detector and inpainting model once per server process."""
-    global WATERMARK_DETECTOR_SESSION, WATERMARK_INPAINTER_SESSION
-    if WATERMARK_DETECTOR_SESSION is not None and WATERMARK_INPAINTER_SESSION is not None:
-        return WATERMARK_DETECTOR_SESSION, WATERMARK_INPAINTER_SESSION
-    with WATERMARK_AI_LOCK:
-        if WATERMARK_DETECTOR_SESSION is not None and WATERMARK_INPAINTER_SESSION is not None:
-            return WATERMARK_DETECTOR_SESSION, WATERMARK_INPAINTER_SESSION
-        import onnxruntime as ort
-        detector_path = Path("/app/models/watermark_detector.onnx")
-        inpaint_path = Path("/app/models/migan_pipeline_v2.onnx")
-        if not detector_path.is_file() or not inpaint_path.is_file():
-            raise RuntimeError("The local watermark AI models are missing from this deployment. Redeploy Video Hear.")
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = 1
-        options.inter_op_num_threads = 1
-        options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        WATERMARK_DETECTOR_SESSION = ort.InferenceSession(
-            str(detector_path), sess_options=options, providers=["CPUExecutionProvider"]
-        )
-        WATERMARK_INPAINTER_SESSION = ort.InferenceSession(
-            str(inpaint_path), sess_options=options, providers=["CPUExecutionProvider"]
-        )
-        detector_input = WATERMARK_DETECTOR_SESSION.get_inputs()[0]
-        if detector_input.type != "tensor(float)" or len(detector_input.shape) != 4:
-            raise RuntimeError("The local watermark detector has an unsupported ONNX input format.")
-        inpaint_inputs = {item.name: item for item in WATERMARK_INPAINTER_SESSION.get_inputs()}
-        if not {"image", "mask"}.issubset(inpaint_inputs):
-            raise RuntimeError("The local MI-GAN model has an unsupported ONNX input format.")
-        return WATERMARK_DETECTOR_SESSION, WATERMARK_INPAINTER_SESSION
-
-
-def _box_iou(a, b):
-    x1, y1 = max(a[0], b[0]), max(a[1], b[1])
-    x2, y2 = min(a[2], b[2]), min(a[3], b[3])
-    if x2 <= x1 or y2 <= y1:
-        return 0.0
-    intersection = (x2 - x1) * (y2 - y1)
-    area_a = max(0, a[2] - a[0]) * max(0, a[3] - a[1])
-    area_b = max(0, b[2] - b[0]) * max(0, b[3] - b[1])
-    return intersection / max(1.0, area_a + area_b - intersection)
-
-
-def detect_watermark_boxes(detector, frame, confidence=0.22):
-    """Run the watermark-specific YOLOv8s detector on one BGR frame."""
-    import cv2
-    import numpy as np
-
-    original_h, original_w = frame.shape[:2]
-    model_input = detector.get_inputs()[0]
-    input_h = int(model_input.shape[2]) if isinstance(model_input.shape[2], int) else 640
-    input_w = int(model_input.shape[3]) if isinstance(model_input.shape[3], int) else 640
-    scale = min(input_w / max(1, original_w), input_h / max(1, original_h))
-    resized_w = max(1, int(round(original_w * scale)))
-    resized_h = max(1, int(round(original_h * scale)))
-    resized = cv2.resize(frame, (resized_w, resized_h), interpolation=cv2.INTER_LINEAR)
-    pad_x = (input_w - resized_w) // 2
-    pad_y = (input_h - resized_h) // 2
-    canvas = np.full((input_h, input_w, 3), 114, dtype=np.uint8)
-    canvas[pad_y:pad_y+resized_h, pad_x:pad_x+resized_w] = resized
-    rgb = cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
-    blob = np.ascontiguousarray(rgb.transpose(2, 0, 1)[None], dtype=np.float32) / 255.0
-    raw = detector.run(None, {model_input.name: blob})[0]
-    predictions = np.asarray(raw)
-    if predictions.ndim == 3:
-        predictions = predictions[0]
-    if predictions.ndim != 2:
-        raise RuntimeError("The watermark detector returned an unexpected tensor shape.")
-    if predictions.shape[0] < predictions.shape[1] and predictions.shape[0] <= 128:
-        predictions = predictions.T
-    if predictions.shape[1] < 5:
-        raise RuntimeError("The watermark detector returned no class confidence values.")
-
-    scores = predictions[:, 4:].max(axis=1)
-    selected = np.where(scores >= float(confidence))[0]
-    if selected.size == 0:
-        return []
-    candidates = []
-    frame_area = float(original_w * original_h)
-    for index in selected:
-        cx, cy, bw, bh = (float(v) for v in predictions[index, :4])
-        x1 = int(round((cx - bw / 2 - pad_x) / scale))
-        y1 = int(round((cy - bh / 2 - pad_y) / scale))
-        x2 = int(round((cx + bw / 2 - pad_x) / scale))
-        y2 = int(round((cy + bh / 2 - pad_y) / scale))
-        x1, y1 = max(0, x1), max(0, y1)
-        x2, y2 = min(original_w, x2), min(original_h, y2)
-        area = max(0, x2-x1) * max(0, y2-y1)
-        if x2-x1 < 5 or y2-y1 < 5 or area < frame_area * 0.00001 or area > frame_area * 0.40:
-            continue
-        candidates.append((x1, y1, x2, y2, float(scores[index])))
-
-    candidates.sort(key=lambda item: item[4], reverse=True)
-    kept = []
-    for candidate in candidates:
-        if all(_box_iou(candidate[:4], other[:4]) < 0.45 for other in kept):
-            kept.append(candidate)
-        if len(kept) >= 20:
-            break
-    return kept
-
-
-def detect_persistent_watermark_regions(video_path, duration, job_id, detector):
-    """Find fixed overlays from sampled frames; frame-level detection also catches moving marks."""
-    import cv2
-    import numpy as np
-
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        raise RuntimeError("The automatic watermark scan could not open this video.")
-    fractions = (0.07, 0.18, 0.30, 0.42, 0.54, 0.66, 0.78, 0.90)
-    sample_times = sorted(set(min(max(duration*f, 0.0), max(duration-0.02, 0.0)) for f in fractions))
-    groups = []
-    try:
-        for index, seconds in enumerate(sample_times):
-            check_watermark_cancelled(job_id)
-            cap.set(cv2.CAP_PROP_POS_MSEC, seconds * 1000.0)
-            ok, frame = cap.read()
-            if not ok or frame is None:
-                continue
-            update_watermark_job(
-                job_id, progress=1.0 + (index + 1) * 0.45,
-                progress_message="AI watermark detector scanning video frames",
-            )
-            detections = detect_watermark_boxes(detector, frame)
-            for detection in detections:
-                match = None
-                for group in groups:
-                    if _box_iou(detection[:4], group["box"]) >= 0.25:
-                        match = group
-                        break
-                if match is None:
-                    groups.append({
-                        "box": list(detection[:4]), "boxes": [detection[:4]],
-                        "scores": [detection[4]], "samples": {index},
-                    })
-                else:
-                    match["boxes"].append(detection[:4])
-                    match["scores"].append(detection[4])
-                    match["samples"].add(index)
-                    values = np.asarray(match["boxes"], dtype=np.float32)
-                    median = np.median(values, axis=0).astype(int).tolist()
-                    match["box"] = median
-    finally:
-        cap.release()
-
-    persistent = []
-    minimum_votes = 2 if len(sample_times) >= 3 else 1
-    for group in groups:
-        if len(group["samples"]) < minimum_votes:
-            continue
-        values = np.asarray(group["boxes"], dtype=np.float32)
-        x1, y1, x2, y2 = np.median(values, axis=0).astype(int).tolist()
-        persistent.append((x1, y1, x2, y2, float(np.mean(group["scores"]))))
-    return persistent[:20]
-
-
-def inpaint_watermark_frame(inpainter, frame, boxes):
-    """Use MI-GAN's mobile ONNX pipeline; its mask uses 0=erase and 255=keep."""
-    import cv2
-    import numpy as np
-
-    height, width = frame.shape[:2]
-    if not boxes:
-        return frame
-    mask = np.full((height, width), 255, dtype=np.uint8)
-    padding = max(3, int(min(width, height) * 0.004))
-    for box in boxes:
-        left = max(0, int(box[0]) - padding)
-        top = max(0, int(box[1]) - padding)
-        right = min(width, int(box[2]) + padding)
-        bottom = min(height, int(box[3]) + padding)
-        if right > left and bottom > top:
-            cv2.rectangle(mask, (left, top), (right, bottom), 0, thickness=-1)
-
-    if not np.any(mask == 0):
-        return frame
-    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-    image_input = np.ascontiguousarray(rgb.transpose(2, 0, 1)[None], dtype=np.uint8)
-    mask_input = np.ascontiguousarray(mask[None, None, :, :], dtype=np.uint8)
-    output = inpainter.run(None, {"image": image_input, "mask": mask_input})[0]
-    result = np.asarray(output)
-    if result.ndim == 4 and result.shape[1] == 3:
-        result = result[0].transpose(1, 2, 0)
-    elif result.ndim == 4 and result.shape[-1] == 3:
-        result = result[0]
-    else:
-        raise RuntimeError("The local MI-GAN model returned an unexpected image shape.")
-    if result.dtype != np.uint8:
-        result = np.clip(result, 0, 255).astype(np.uint8)
-    restored = cv2.cvtColor(result, cv2.COLOR_RGB2BGR)
-    # Preserve original pixels outside the model's removal mask.
-    removed = mask == 0
-    merged = frame.copy()
-    merged[removed] = restored[removed]
-    return merged
-
-
-def process_watermark_job(job_id):
-    conn = get_db()
-    row = conn.execute("SELECT * FROM watermark_jobs WHERE id=?", (job_id,)).fetchone()
-    conn.close()
-    if not row:
-        return
-
-    job = dict(row)
-    process = None
-    encoder_log = None
-    capture = None
-    detected_count = 0
-    processed_frames = 0
-    try:
-        import cv2
-
-        check_watermark_cancelled(job_id)
-        source = Path(job.get("input_path") or "")
-        output = Path(job.get("output_path") or "")
-        source.resolve().relative_to(WATERMARK_DIR.resolve())
-        output.resolve().relative_to(WATERMARK_DIR.resolve())
-        if not source.is_file():
-            raise RuntimeError("The uploaded video is no longer available. Please upload it again.")
-
-        width = int(job["width"])
-        height = int(job["height"])
-        duration = float(job["duration"])
-        detector, inpainter = load_watermark_ai_models()
-
-        update_watermark_job(job_id, progress=0.5,
-            progress_message="Loading local watermark AI models")
-        persistent_boxes = detect_persistent_watermark_regions(source, duration, job_id, detector)
-        update_watermark_job(job_id, progress=5,
-            progress_message="AI scan complete · analysing every video section")
-
-        capture = cv2.VideoCapture(str(source))
-        if not capture.isOpened():
-            raise RuntimeError("The video could not be decoded for AI processing.")
-        fps = float(capture.get(cv2.CAP_PROP_FPS) or 0.0)
-        if not math.isfinite(fps) or fps < 1.0 or fps > 240.0:
-            fps = 30.0
-        total_frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        if total_frames <= 0:
-            total_frames = max(1, int(round(duration * fps)))
-
-        ok, first_frame = capture.read()
-        if not ok or first_frame is None:
-            raise RuntimeError("The video contains no readable frames.")
-        actual_height, actual_width = first_frame.shape[:2]
-        width, height = actual_width, actual_height
-
-        command = [
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-            "-f", "rawvideo", "-pixel_format", "bgr24",
-            "-video_size", f"{width}x{height}",
-            "-framerate", f"{fps:.6f}", "-i", "pipe:0",
-            "-i", str(source),
-            "-map", "0:v:0", "-map", "1:a?",
-            "-map_metadata", "1", "-map_chapters", "1",
-            # Pad an early-ending source audio stream so -shortest follows the
-            # processed video pipe instead of closing it before all frames arrive.
-            "-af", "apad",
-            "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
-            "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k",
-            "-movflags", "+faststart", "-shortest", str(output),
-        ]
-        # Drain FFmpeg stderr continuously so it cannot block the encoder,
-        # while retaining the final diagnostics even when FFmpeg exits early.
-        encoder_stderr = bytearray()
-        process = subprocess.Popen(
-            command, stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-            bufsize=1024 * 1024,
-        )
-        def drain_encoder_stderr():
-            try:
-                while True:
-                    chunk = process.stderr.read(4096)
-                    if not chunk:
-                        break
-                    encoder_stderr.extend(chunk)
-                    if len(encoder_stderr) > 65536:
-                        del encoder_stderr[:-65536]
-            except (OSError, ValueError):
-                pass
-        stderr_thread = threading.Thread(
-            target=drain_encoder_stderr,
-            name="watermark-ffmpeg-stderr",
-            daemon=True,
-        )
-        stderr_thread.start()
-
-        # The compact detector scans four times per second. Persistent boxes
-        # are applied to every frame between scans for consistent reconstruction.
-        detector_stride = max(1, int(round(fps * 0.25)))
-        cached_detections = []
-        last_saved_progress = 0.0
-        last_cancel_check = 0
-        frame = first_frame
-
-        while frame is not None:
-            if processed_frames % 5 == 0:
-                check_watermark_cancelled(job_id)
-
-            if processed_frames % detector_stride == 0:
-                cached_detections = detect_watermark_boxes(detector, frame)
-
-            # Merge persistent clip-level matches with current local AI detections.
-            merged_boxes = [tuple(box[:4]) for box in persistent_boxes]
-            for detection in cached_detections:
-                current = tuple(detection[:4])
-                overlapping = next(
-                    (index for index, existing in enumerate(merged_boxes)
-                     if _box_iou(current, existing) >= 0.25),
-                    None,
-                )
-                if overlapping is None:
-                    merged_boxes.append(current)
-                else:
-                    existing = merged_boxes[overlapping]
-                    merged_boxes[overlapping] = (
-                        min(existing[0], current[0]),
-                        min(existing[1], current[1]),
-                        max(existing[2], current[2]),
-                        max(existing[3], current[3]),
-                    )
-
-            if merged_boxes:
-                processed = inpaint_watermark_frame(inpainter, frame, merged_boxes)
-                detected_count += len(merged_boxes)
-            else:
-                processed = frame
-
-            try:
-                process.stdin.write(processed.tobytes())
-            except (BrokenPipeError, OSError) as exc:
-                # FFmpeg has closed its input pipe. Wait for its exit and surface
-                # the actual diagnostic instead of hiding the encoder failure.
-                try:
-                    process.stdin.close()
-                except Exception:
-                    pass
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
-                if process.stderr:
-                    process.stderr.close()
-                stderr_thread.join(timeout=3)
-                encoder_error = bytes(encoder_stderr).decode("utf-8", "replace").strip()
-                detail = encoder_error[-3000:] if encoder_error else (
-                    "FFmpeg produced no stderr. Exit status: "
-                    + str(process.returncode)
-                    + "; source: " + str(source.name)
-                    + "; dimensions: " + str(width) + "x" + str(height)
-                    + "; fps: " + str(round(fps, 3))
-                    + "; frames written: " + str(processed_frames)
-                )
-                raise RuntimeError(
-                    f"Video encoder exited early (code {process.returncode}). {detail}"
-                ) from exc
-
-            processed_frames += 1
-            if processed_frames % 5 == 0:
-                progress = min(98.0, 5.0 + (processed_frames / max(1, total_frames)) * 93.0)
-                if progress - last_saved_progress >= 1.0:
-                    update_watermark_job(
-                        job_id, progress=progress,
-                        progress_message="Local AI detection and inpainting · "
-                            + str(round(progress)) + "%",
-                    )
-                    last_saved_progress = progress
-
-            ok, next_frame = capture.read()
-            frame = next_frame if ok else None
-
-        capture.release()
-        capture = None
-        process.stdin.close()
-        while process.poll() is None:
-            check_watermark_cancelled(job_id)
-            time.sleep(0.5)
-        return_code = process.wait()
-        stderr_thread.join(timeout=3)
-        encoder_error = bytes(encoder_stderr).decode("utf-8", "replace").strip()
-        if process.stderr:
-            process.stderr.close()
-        if return_code != 0:
-            detail = encoder_error[-3000:] if encoder_error else (
-                "FFmpeg produced no stderr. Exit status: "
-                + str(return_code)
-                + "; source: " + str(source.name)
-                + "; dimensions: " + str(width) + "x" + str(height)
-                + "; fps: " + str(round(fps, 3))
-                + "; frames written: " + str(processed_frames)
-            )
-            raise RuntimeError("The processed video could not be encoded. " + detail)
-
-        check_watermark_cancelled(job_id)
-        if processed_frames == 0:
-            raise RuntimeError("The video contained no frames to process.")
-        if detected_count == 0:
-            try:
-                if output.is_file():
-                    output.unlink()
-            except OSError:
-                pass
-            raise RuntimeError(
-                "The local AI detector did not find a watermark with sufficient confidence. "
-                "No cleaned video was saved and your free creation was not used."
-            )
-        if not output.is_file() or output.stat().st_size < 1024:
-            raise RuntimeError("The AI-processed video could not be created.")
-
-        update_watermark_job(
-            job_id, status="completed", progress=100,
-            progress_message="Local AI watermark removal completed",
-            error=None, completed_at=time.time(), cancel_requested=0,
-            quota_consumed=1,
-        )
-        log.info(
-            "Watermark job %s completed with local ONNX AI (%s frames, %s frame-level detections).",
-            job_id, processed_frames, detected_count,
-        )
-
-    except JobCancelled:
-        if capture is not None:
-            capture.release()
-        if process and process.poll() is None:
-            try:
-                if process.stdin:
-                    process.stdin.close()
-            except Exception:
-                pass
-            process.terminate()
-            try:
-                process.wait(timeout=8)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-        try:
-            partial = Path(job.get("output_path") or "")
-            if partial.is_file():
-                partial.unlink()
-        except OSError:
-            pass
-        update_watermark_job(
-            job_id, status="cancelled", progress_message="Cancelled by user",
-            completed_at=time.time(), cancel_requested=0, error=None,
-        )
-    except Exception as exc:
-        if capture is not None:
-            capture.release()
-        if process and process.poll() is None:
-            try:
-                if process.stdin:
-                    process.stdin.close()
-            except Exception:
-                pass
-            process.terminate()
-            try:
-                process.wait(timeout=8)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-        try:
-            partial = Path(job.get("output_path") or "")
-            if partial.is_file():
-                partial.unlink()
-        except OSError:
-            pass
-        if encoder_log is not None:
-            encoder_log.close()
-            encoder_log = None
-        update_watermark_job(
-            job_id, status="failed", progress_message="Watermark removal failed",
-            error=str(exc)[:1500], completed_at=time.time(),
-        )
-        log.exception("Watermark removal job %s failed", job_id)
 
 
 def assert_can_submit(user_id):
@@ -1898,56 +1179,22 @@ def cleanup_expired_media():
             removed += 1
     if removed:
         log.info("Removed %s expired media work folders; retained completed video files.", removed)
-    wm_conn = get_db()
-    expired_watermark_jobs = wm_conn.execute(
-        "SELECT id FROM watermark_jobs WHERE status IN ('completed','failed','cancelled') AND completed_at IS NOT NULL AND completed_at<?",
-        (cutoff,),
-    ).fetchall()
-    for wm_row in expired_watermark_jobs:
-        import shutil
-        shutil.rmtree(WATERMARK_DIR / wm_row["id"], ignore_errors=True)
-        wm_conn.execute(
-            "UPDATE watermark_jobs SET status='expired',input_path=NULL,output_path=NULL,progress_message='Stored output expired after 7 days',updated_at=? WHERE id=?",
-            (time.time(),wm_row["id"]),
-        )
-    wm_conn.commit()
-    wm_conn.close()
 
 
 async def worker_loop():
-    log.info("Video Hear durable worker started.")
+    log.info("Video Hear transcription worker started.")
     last_cleanup = 0.0
-    watermark_turn = True
     while True:
         if time.time() - last_cleanup > 3600:
             await asyncio.to_thread(cleanup_expired_media)
             last_cleanup = time.time()
-        if watermark_turn:
-            watermark_job_id = claim_next_watermark_job()
-            if watermark_job_id:
-                await asyncio.to_thread(process_watermark_job, watermark_job_id)
-                watermark_turn = False
-                continue
-            job_id = claim_next_job()
-            if job_id:
-                await asyncio.to_thread(process_job, job_id)
-                watermark_turn = True
-                continue
-        else:
-            job_id = claim_next_job()
-            if job_id:
-                await asyncio.to_thread(process_job, job_id)
-                watermark_turn = True
-                continue
-            watermark_job_id = claim_next_watermark_job()
-            if watermark_job_id:
-                await asyncio.to_thread(process_watermark_job, watermark_job_id)
-                watermark_turn = False
-                continue
+        job_id = claim_next_job()
+        if job_id:
+            await asyncio.to_thread(process_job, job_id)
+            continue
         await asyncio.sleep(0.8)
 
 
-# ---------------------------------------------------------------------------
 # Billing: verified provider webhooks only
 # ---------------------------------------------------------------------------
 def record_payment(user_id, provider, plan, amount, currency, status, reference):
@@ -2416,24 +1663,24 @@ def get_usage(api_key: str) -> dict:
     return usage_snapshot(user["id"])
 
 
-mcp_app = mcp.http_app(path="/")
-
-
 @asynccontextmanager
 async def app_lifespan(app):
     recover_interrupted_jobs()
-    recover_interrupted_watermark_jobs()
     async with mcp_app.lifespan(app):
-        worker = asyncio.create_task(worker_loop(), name="video-hear-job-worker")
+        workers = [
+            asyncio.create_task(worker_loop(), name="video-hear-transcription-worker"),
+            asyncio.create_task(motionit_worker_loop(), name="motionit-production-worker"),
+        ]
         try:
             yield
         finally:
-            worker.cancel()
-            try:
-                await worker
-            except asyncio.CancelledError:
-                pass
-
+            for worker in workers:
+                worker.cancel()
+            for worker in workers:
+                try:
+                    await worker
+                except asyncio.CancelledError:
+                    pass
 
 
 class SharedImageParser(HTMLParser):
@@ -2537,6 +1784,9 @@ def root():
 
 
 app.mount("/assets/fonts", StaticFiles(directory="/app/static/fonts"), name="font-assets")
+app.mount("/assets/motionit", StaticFiles(directory="/app/static/motionit"), name="motionit-assets")
+register_motionit(app, mcp)
+mcp_app = mcp.http_app(path="/")
 
 
 @app.get("/health")
@@ -2547,20 +1797,20 @@ def health():
         f"SELECT COUNT(*) n FROM jobs WHERE status IN ({','.join('?' for _ in ACTIVE_STATUSES)})",
         ACTIVE_STATUSES,
     ).fetchone()["n"]
-    watermark_queued = conn.execute("SELECT COUNT(*) n FROM watermark_jobs WHERE status='queued'").fetchone()["n"]
-    watermark_active = conn.execute("SELECT COUNT(*) n FROM watermark_jobs WHERE status='processing'").fetchone()["n"]
     conn.close()
     return {
-        "status": "ok", "ok": True, "version": "3.3.0",
+        "status": "ok", "ok": True, "version": "4.0.0",
         "model": WHISPER_MODEL_NAME, "plans": list(PLANS.keys()),
         "queue": {"queued": int(queued), "active": int(active)},
-        "watermark_queue": {"queued": int(watermark_queued), "active": int(watermark_active)},
-        "watermark_ai": {
-            "detector": "YOLOv8s watermarks (ONNX CPU)",
-            "inpainting": "MI-GAN mobile (ONNX CPU)",
-            "local_models_ready": (Path("/app/models/watermark_detector.onnx").is_file()
-                                   and Path("/app/models/migan_pipeline_v2.onnx").is_file()),
-            "external_inference_api": False,
+        "motionit": {
+            "model": "Qwen3.8-27B",
+            "model_open_weights": True,
+            "inference": "per-user DeepInfra API key; cloud inference is usage-billed",
+            "renderer": "HyperFrames HTML/GSAP",
+            "tts": "Kokoro-82M ONNX CPU",
+            "music": "local code-driven synthesis",
+            "image_mcp": "Stremit Imagine community MCP (best effort)",
+            "watermark_remover": False,
         },
         "stripe_configured": bool(STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET),
         "paystack_configured": bool(PAYSTACK_SECRET_KEY),
@@ -3217,171 +2467,6 @@ async def image_file(request: Request,image_id: str,token: str=Query(...)):
     if scope=="preview":
         return FileResponse(path,media_type=row["mime_type"],headers={"Cache-Control":"private, max-age=300","X-Content-Type-Options":"nosniff"})
     return FileResponse(path,media_type=row["mime_type"],filename=row["filename"],headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
-
-@app.get("/api/watermark/usage")
-async def watermark_usage(user=Depends(get_current_user)):
-    return watermark_usage_snapshot(user)
-
-
-@app.get("/api/watermark/jobs")
-async def list_watermark_jobs(user=Depends(get_current_user)):
-    conn=get_db()
-    rows=conn.execute("SELECT * FROM watermark_jobs WHERE user_id=? AND status!='deleted' ORDER BY created_at DESC LIMIT 12",(user["id"],)).fetchall()
-    conn.close()
-    return {"jobs":[watermark_job_payload(row) for row in rows]}
-
-
-@app.post("/api/watermark/remove")
-async def submit_watermark_removal(
-    file: UploadFile = File(...),
-    rights_confirmed: str = Form("false"), user=Depends(get_current_user),
-):
-    if str(rights_confirmed).strip().lower() not in ("true","1","yes","on"):
-        raise HTTPException(400,"Confirm that you own this video or have permission to edit it.")
-    clean_masks=[]
-    filename=Path(file.filename or "video.mp4").name[:180]
-    suffix=Path(filename).suffix.lower()
-    allowed_extensions={".mp4",".m4v",".mov",".mkv",".webm",".avi",".mpeg",".mpg",".3gp",".ts",".m2ts"}
-    if suffix not in allowed_extensions:
-        raise HTTPException(400,"Upload a supported video file: MP4, MOV, MKV, WebM, AVI or M4V.")
-    plan=PLANS[user_plan(user)]
-    max_bytes=int(plan["max_upload_mb"])*1024*1024
-    try:
-        job_id=reserve_watermark_job(user,clean_masks)
-    except Exception:
-        await file.close()
-        raise
-    job_dir=WATERMARK_DIR/job_id
-    input_path=job_dir/("original"+suffix)
-    output_path=job_dir/"watermark-removed.mp4"
-    total=0
-    try:
-        job_dir.mkdir(parents=True,exist_ok=True)
-        with open(input_path,"wb") as destination:
-            while True:
-                chunk=await file.read(1024*1024)
-                if not chunk: break
-                total+=len(chunk)
-                if total>max_bytes:
-                    raise HTTPException(413,f"Upload exceeds your plan limit of {plan['max_upload_mb']} MB.")
-                destination.write(chunk)
-        if total==0: raise HTTPException(400,"The uploaded video is empty.")
-        width,height,duration=probe_watermark_video(input_path)
-        max_duration=float(plan["max_minutes"])*60
-        if duration>max_duration:
-            raise HTTPException(413,f"This plan allows videos up to {plan['max_minutes']} minutes. Your video is {duration/60:.1f} minutes.")
-        update_watermark_job(job_id,status="queued",input_path=str(input_path),output_path=str(output_path),
-            filename=filename,duration=duration,width=width,height=height,progress=0,
-            progress_message="Upload received · Waiting for a worker")
-        return {"job_id":job_id,"status":"queued",
-            "message":"Video uploaded. Watermark removal will continue on the server.",
-            "usage":watermark_usage_snapshot(user)}
-    except HTTPException:
-        import shutil
-        shutil.rmtree(job_dir,ignore_errors=True)
-        conn=get_db()
-        conn.execute("DELETE FROM watermark_jobs WHERE id=? AND user_id=?",(job_id,user["id"]))
-        conn.commit()
-        conn.close()
-        raise
-    except Exception as exc:
-        import shutil
-        shutil.rmtree(job_dir,ignore_errors=True)
-        conn=get_db()
-        conn.execute("DELETE FROM watermark_jobs WHERE id=? AND user_id=?",(job_id,user["id"]))
-        conn.commit()
-        conn.close()
-        raise HTTPException(400,str(exc)[:800])
-    finally:
-        await file.close()
-
-
-@app.get("/api/watermark/jobs/{job_id}")
-async def read_watermark_job(job_id: str,user=Depends(get_current_user)):
-    conn=get_db()
-    row=conn.execute("SELECT * FROM watermark_jobs WHERE id=? AND user_id=?",(job_id,user["id"])).fetchone()
-    conn.close()
-    if not row: raise HTTPException(404,"Watermark removal job not found.")
-    return watermark_job_payload(row)
-
-
-@app.post("/api/watermark/jobs/{job_id}/cancel")
-async def cancel_watermark_job(job_id: str,user=Depends(get_current_user)):
-    conn=get_db()
-    row=conn.execute("SELECT * FROM watermark_jobs WHERE id=? AND user_id=?",(job_id,user["id"])).fetchone()
-    if not row:
-        conn.close()
-        raise HTTPException(404,"Watermark removal job not found.")
-    if row["status"] in ("completed","failed","cancelled","expired"):
-        conn.close()
-        return {"status":row["status"]}
-    if row["status"]=="queued":
-        conn.execute("UPDATE watermark_jobs SET status='cancelled',cancel_requested=0,progress_message='Cancelled by user',completed_at=?,updated_at=? WHERE id=?",
-                     (time.time(),time.time(),job_id))
-        result="cancelled"
-    else:
-        conn.execute("UPDATE watermark_jobs SET cancel_requested=1,progress_message='Cancellation requested',updated_at=? WHERE id=?",
-                     (time.time(),job_id))
-        result="cancelling"
-    conn.commit()
-    conn.close()
-    return {"status":result}
-
-
-@app.delete("/api/watermark/jobs/{job_id}")
-async def delete_watermark_job(job_id: str,user=Depends(get_current_user)):
-    conn=get_db()
-    row=conn.execute("SELECT status FROM watermark_jobs WHERE id=? AND user_id=?",(job_id,user["id"])).fetchone()
-    if not row:
-        conn.close()
-        raise HTTPException(404,"Watermark removal job not found.")
-    if row["status"] in ("uploading","queued","processing"):
-        conn.close()
-        raise HTTPException(409,"Cancel this removal and wait for it to stop before deleting it.")
-    conn.execute("UPDATE watermark_jobs SET status='deleted',input_path=NULL,output_path=NULL,progress_message='Deleted by user',updated_at=? WHERE id=? AND user_id=?",
-                 (time.time(),job_id,user["id"]))
-    conn.commit()
-    conn.close()
-    import shutil
-    shutil.rmtree(WATERMARK_DIR/job_id,ignore_errors=True)
-    return {"deleted":True}
-
-
-@app.get("/api/watermark/jobs/{job_id}/download-access")
-async def watermark_download_access(job_id: str,user=Depends(get_current_user)):
-    conn=get_db()
-    row=conn.execute("SELECT status,output_path FROM watermark_jobs WHERE id=? AND user_id=?",(job_id,user["id"])).fetchone()
-    conn.close()
-    if not row or row["status"]!="completed": raise HTTPException(404,"The cleaned video is not ready.")
-    path=Path(row["output_path"] or "")
-    try: path.resolve().relative_to((WATERMARK_DIR/job_id).resolve())
-    except (ValueError,OSError): raise HTTPException(404,"The cleaned video is unavailable.")
-    if not path.is_file(): raise HTTPException(404,"The cleaned video has expired.")
-    expires=datetime.now(timezone.utc)+timedelta(hours=12)
-    access_token=jwt.encode({"sub":user["id"],"job":job_id,"scope":"watermark-output","exp":expires},
-                            SECRET_KEY,algorithm=JWT_ALGORITHM)
-    return {"download_url":f"/api/watermark/jobs/{job_id}/download?token={access_token}"}
-
-
-@app.get("/api/watermark/jobs/{job_id}/download")
-async def download_watermark_output(job_id: str,token: str=Query(...)):
-    try: claims=jwt.decode(token,SECRET_KEY,algorithms=[JWT_ALGORITHM])
-    except Exception: raise HTTPException(401,"This download link has expired. Refresh the job and try again.")
-    if claims.get("scope")!="watermark-output" or claims.get("job")!=job_id or not claims.get("sub"):
-        raise HTTPException(403,"This download link is not valid for this video.")
-    conn=get_db()
-    row=conn.execute("SELECT status,output_path,filename FROM watermark_jobs WHERE id=? AND user_id=?",
-                     (job_id,claims["sub"])).fetchone()
-    conn.close()
-    if not row or row["status"]!="completed": raise HTTPException(404,"The cleaned video is no longer available.")
-    path=Path(row["output_path"] or "")
-    try: path.resolve().relative_to((WATERMARK_DIR/job_id).resolve())
-    except (ValueError,OSError): raise HTTPException(404,"The cleaned video is unavailable.")
-    if not path.is_file(): raise HTTPException(404,"The cleaned video has expired.")
-    stem=Path(row["filename"] or "video").stem[:100]
-    return FileResponse(path,media_type="video/mp4",filename=stem+"_watermark_removed.mp4",
-        headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
-
 
 @app.get("/api/jobs")
 @app.get("/v1/jobs")
