@@ -165,6 +165,15 @@ def _task(tid):
     return x
 
 
+def _public_task(value):
+    if not value:
+        return None
+    result = dict(value)
+    for field in ("owner_id", "output_path", "enabled_skills_json", "feedback_json", "cancel_requested", "attachment_summary"):
+        result.pop(field, None)
+    return result
+
+
 def _owned(tid,owner):
     x=_task(tid)
     if not x or x["owner_id"]!=owner: raise HTTPException(404,"Motionit task not found.")
@@ -553,8 +562,6 @@ def _production_worker(tid):
             for name,future in futures.items():
                 try:
                     future.result()
-                    if name.startswith("image"):
-                        path=assets/f"generated-{name[5:]} .png"
                 except Exception as exc:
                     log.warning("Motionit optional production branch %s failed: %s",name,str(exc)[:350])
                 _cancel_check(tid)
@@ -735,11 +742,11 @@ def register_motionit(app,mcp):
     @app.get("/api/motionit/tasks")
     async def list_tasks(req:Request,resp:Response):
         owner=_owner(req,resp); c=db(); rows=c.execute("SELECT id FROM motionit_tasks WHERE owner_id=? ORDER BY created_at DESC LIMIT 20",(owner,)).fetchall(); c.close()
-        return {"tasks":[_task(r["id"]) for r in rows]}
+        return {"tasks":[_public_task(_task(r["id"])) for r in rows]}
 
     @app.get("/api/motionit/tasks/{tid}")
     async def read_task(tid:str,req:Request,resp:Response):
-        owner=_owner(req,resp); _owned(tid,owner); return _task(tid)
+        owner=_owner(req,resp); _owned(tid,owner); return _public_task(_task(tid))
 
     @app.post("/api/motionit/tasks/{tid}/revise")
     async def revise(tid:str,req:Request,resp:Response):
