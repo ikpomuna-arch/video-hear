@@ -849,7 +849,7 @@ def register_motionit(app,mcp):
     async def create_task(req:Request,resp:Response,prompt:str=Form(...),files:list[UploadFile]=File(default=[]),enabled_skills:str=Form(default="[]")):
         owner=_owner(req,resp); prompt=str(prompt or "").strip()
         if not prompt or len(prompt)>12000: raise HTTPException(400,"Enter a production brief up to 12,000 characters.")
-        if len(files)>MAX_FILES: raise HTTPException(413,"Motionit accepts a maximum of 20 image/video attachments per task.")
+        if len(files)>MAX_FILES: raise HTTPException(413,"Motionit accepts a maximum of 20 image, video or audio attachments per project.")
         try: ids=json.loads(enabled_skills or "[]"); ids=ids if isinstance(ids,list) else []
         except Exception: ids=[]
         tid=uuid.uuid4().hex; folder=ROOT/tid; att=folder/"attachments"; att.mkdir(parents=True,exist_ok=True)
@@ -949,7 +949,7 @@ def register_motionit(app,mcp):
             try: annotation_bytes=base64.b64decode(annotation,validate=True)
             except Exception: raise HTTPException(400,"The frame annotation could not be decoded.")
             if len(annotation_bytes)>8*1024*1024: raise HTTPException(413,"Frame annotations must be 8 MB or smaller.")
-            if not annotation_bytes.startswith(b"\\x89PNG\\r\\n\\x1a\\n"): raise HTTPException(415,"Frame annotation must be a PNG image.")
+            if not annotation_bytes.startswith(b"\x89PNG\r\n\x1a\n"): raise HTTPException(415,"Frame annotation must be a PNG image.")
         folder=ROOT/tid; att=folder/"attachments"; att.mkdir(parents=True,exist_ok=True)
         if annotation_bytes:
             path=att/("edit-annotation-"+uuid.uuid4().hex[:10]+".png")
