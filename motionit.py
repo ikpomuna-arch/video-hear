@@ -194,6 +194,7 @@ def _task(tid):
     c.close()
     try: x["plan"]=json.loads(x.get("plan_json") or "null")
     except Exception: x["plan"]=None
+    x["project_title"]=str((x.get("plan") or {}).get("title") or "New project")
     x.pop("plan_json",None)
     x["progress"]=round(float(x.get("progress") or 0),1)
     p=Path(x.get("output_path") or "")
@@ -296,7 +297,7 @@ def _skills_for_plan(owner,ids):
 
 
 def _plan(owner,prompt,summary,previous,feedback,skills):
-    system="""You are Motionit, a senior motion-design director and producer. Return ONLY JSON with keys title, concept, creative_direction, planning_summary, aspect_ratio, duration_seconds, soundtrack_direction, voiceover_script, scenes, stages, assets. Scenes: 3-10 objects with title,duration_seconds,visual,text,motion,transition,narration. Stages: 4-8 objects with title,tasks array (3-6 concise tasks). Assets: optional array up to 4 image prompt objects. Plan a real HTML+GSAP animated video with strong visual hierarchy and pacing. Respect the user brief and reference analysis. Use 16:9 landscape, 9:16 vertical, 1:1 square. Duration 5-90 seconds (default 20). Planning_summary must be a short user-facing outcome summary, not hidden reasoning."""
+    system="""You are Motionit, a senior motion-design director and producer. Return ONLY JSON with keys title, concept, creative_direction, planning_summary, aspect_ratio, duration_seconds, soundtrack_direction, voiceover_script, scenes, stages, assets. Scenes: 3-10 objects with title,duration_seconds,visual,text,motion,transition,narration. Stages: 4-8 objects with title,tasks array (3-6 concise tasks). Assets: optional array up to 4 image prompt objects. Plan a real HTML+GSAP animated video with strong visual hierarchy and pacing. Respect the user brief and reference analysis. Use 16:9 landscape, 9:16 vertical, 1:1 square. Duration 5-90 seconds (default 20). Generate a distinctive, concise, AI-authored project title based on the brief; never use generic titles such as "Motionit production". When previous_plan.title exists, retain that project title unless the user's requested changes explicitly ask to rename it. Planning_summary must be a short user-facing outcome summary, not hidden reasoning."""
     ctx={"brief":prompt,"reference_analysis":summary,"previous_plan":previous,"requested_changes":feedback,"enabled_mcp_skills":skills}
     m=_llm(owner,[{"role":"system","content":system},{"role":"user","content":json.dumps(ctx,ensure_ascii=False)}],json_mode=True,max_tokens=4500)
     p=_json(m.get("content"))
@@ -357,6 +358,7 @@ def _plan_worker(tid):
         next_progress=0 if is_edit else 100
         c.execute("UPDATE motionit_tasks SET status=?,plan_json=?,revision=revision+1,stage=?,stage_title=?,progress=?,approved_at=CASE WHEN ? THEN ? ELSE approved_at END,error=NULL,updated_at=? WHERE id=?",
                   (next_status,json.dumps(p,ensure_ascii=False),next_stage,next_title,next_progress,1 if is_edit else 0,time.time(),time.time(),tid))
+        _event(c,tid,"rename","Project named",p["title"],next_stage,next_progress)
         _event(c,tid,"approval" if is_edit else "plan",("Edit accepted" if is_edit else "Production plan ready"),
                ("Your requested change is approved. Motionit is building the next version." if is_edit else p["planning_summary"]),
                next_stage,next_progress)
