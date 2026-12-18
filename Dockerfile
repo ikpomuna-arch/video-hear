@@ -2760,7 +2760,7 @@ footer{padding:40px 0 55px;color:#777;text-align:center;font-size:12px}
 <div id="ambientBackdrop" aria-hidden="true"><div class="ambient-shot"></div><div class="ambient-shot"></div><div class="ambient-shot"></div></div>
 <header class="wrap top">
   <div class="brand"><span class="brandmark">Ⅱ</span><span>MOTIONIT</span></div>
-  <div class="actions" id="topActions"><button class="btn" onclick="showAuth('login')">Log in</button><button class="btn primary" onclick="showAuth('signup')">Create account</button></div>
+  <div class="actions hidden" id="topActions"><button class="btn" onclick="showAuth('login')">Log in</button><button class="btn primary" onclick="showAuth('signup')">Create account</button></div>
 </header>
 
 <main class="wrap">
